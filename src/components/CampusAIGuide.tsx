@@ -27,6 +27,30 @@ export const CampusAIGuide: React.FC = () => {
   const [streamingText, setStreamingText] = useState('');
   const scrollRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    let interval: any;
+    if (streaming) {
+      setElapsedSeconds(0);
+      interval = setInterval(() => {
+        setElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setElapsedSeconds(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [streaming]);
+
+  const handleCancel = () => {
+    if (abortRef.current) {
+      abortRef.current.abort();
+      abortRef.current = null;
+    }
+    setStreaming(false);
+  };
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -46,7 +70,9 @@ export const CampusAIGuide: React.FC = () => {
     setStreamingText('');
 
     if (isOnline) {
-      // Use Gemma with campus knowledge system prompt
+      const controller = new AbortController();
+      abortRef.current = controller;
+
       try {
         const systemPrompt = buildCampusKnowledgePrompt();
         const chatMessages = [
@@ -55,7 +81,7 @@ export const CampusAIGuide: React.FC = () => {
         ];
 
         let accumulated = '';
-        abortRef.current = await streamChat(
+        await streamChat(
           chatMessages,
           (chunk) => {
             accumulated += chunk;
@@ -68,28 +94,31 @@ export const CampusAIGuide: React.FC = () => {
           },
           (err) => {
             console.error('Campus AI error:', err);
-            const isTimeout = err?.message?.includes('taking longer than expected');
             const fallback = findOfflineAnswer(query);
-            const fallbackMsg = isTimeout
-              ? "⏱️ Gemma is taking longer than expected. Here's what I know offline:\n\n" + (fallback?.answer || "Try asking about specific campus locations like the Library, Medical Centre, or Faculty of Science.")
-              : fallback
-                ? fallback.answer
-                : "I'm having trouble connecting to the AI. Please try asking about specific campus locations like the Library, Medical Centre, Faculty of Science, etc.";
+            const fallbackMsg = err?.message === "Local AI server is offline."
+              ? "Local AI server is offline. Please start llama-server.exe."
+              : err?.message === "Gemma model is not loaded."
+                ? "Gemma model is not loaded on the local server."
+                : "⏱️ Gemma is generating a response locally…\n\n" + (fallback?.answer || "Try asking about specific campus locations.");
+            
             setMessages(prev => [...prev, { role: 'assistant', content: fallbackMsg }]);
             setStreamingText('');
             setStreaming(false);
-          }
+          },
+          controller.signal
         );
-      } catch (err) {
+      } catch (err: any) {
         const fallback = findOfflineAnswer(query);
-        const msg = fallback?.answer || "Connection error. Try asking about campus locations.";
+        const msg = err.message || fallback?.answer || "Connection error. Try asking about campus locations.";
         setMessages(prev => [...prev, { role: 'assistant', content: msg }]);
         setStreamingText('');
         setStreaming(false);
+      } finally {
+        abortRef.current = null;
       }
     } else {
       // Offline fallback — use static Q&A dictionary
-      await new Promise(r => setTimeout(r, 300)); // Simulate brief processing
+      await new Promise(r => setTimeout(r, 300));
       const fallback = findOfflineAnswer(query);
       const answer = fallback
         ? fallback.answer
@@ -212,11 +241,35 @@ export const CampusAIGuide: React.FC = () => {
               <Bot className="w-3.5 h-3.5 text-white" />
             </div>
             <div className="max-w-[85%] px-3.5 py-2.5 rounded-2xl rounded-tl-md bg-slate-900/80 border border-slate-800 text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
-              {streamingText || (
-                <span className="flex items-center gap-1.5 text-slate-500">
-                  <Loader2 className="w-3 h-3 animate-spin" />
-                  Thinking...
-                </span>
+              {streamingText ? (
+                <div className="space-y-2">
+                  <p>{streamingText}</p>
+                  <div className="flex items-center justify-between gap-4 pt-1.5 border-t border-slate-800/60 mt-1">
+                    <span className="text-[10px] text-slate-500">{elapsedSeconds}s streaming...</span>
+                    <button
+                      type="button"
+                      onClick={handleCancel}
+                      className="px-2 py-0.5 bg-slate-950 hover:text-red-400 border border-slate-850 text-slate-400 rounded text-[9px] font-bold cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  <span className="flex items-center gap-1.5 text-slate-400 font-bold">
+                    <Loader2 className="w-3 h-3 animate-spin" />
+                    Gemma is generating a response locally…
+                  </span>
+                  <p className="text-[10px] text-slate-500">{elapsedSeconds} seconds elapsed.</p>
+                  <button
+                    type="button"
+                    onClick={handleCancel}
+                    className="px-2.5 py-1 bg-slate-950 hover:text-red-400 border border-slate-850 text-slate-400 rounded-lg font-bold cursor-pointer text-[10px]"
+                  >
+                    Cancel
+                  </button>
+                </div>
               )}
             </div>
           </div>

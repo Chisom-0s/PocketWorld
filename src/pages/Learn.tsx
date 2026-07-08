@@ -101,6 +101,33 @@ export const Learn: React.FC = () => {
   const [score, setScore] = useState(0);
   const [completed, setCompleted] = useState(false);
 
+  // Loading timer & manual cancel
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [abortController, setAbortController] = useState<AbortController | null>(null);
+
+  useEffect(() => {
+    let interval: any;
+    if (loading) {
+      setElapsedSeconds(0);
+      interval = setInterval(() => {
+        setElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setElapsedSeconds(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [loading]);
+
+  const handleCancel = () => {
+    if (abortController) {
+      abortController.abort();
+      setAbortController(null);
+    }
+    setLoading(false);
+  };
+
   // Sound text-to-speech
   const handleSpeak = (text: string, lang: string) => {
     const synth = window.speechSynthesis;
@@ -117,6 +144,7 @@ export const Learn: React.FC = () => {
 
   // Start lesson creation
   const handleStartLesson = async (topicId: string) => {
+    if (loading) return;
     setSelectedTopic(topicId);
     setLoading(true);
     setLesson(null);
@@ -131,10 +159,13 @@ export const Learn: React.FC = () => {
     }
 
     // 2. Query Gemma server
+    const controller = new AbortController();
+    setAbortController(controller);
+
     try {
       if (isOnline) {
         const topicObj = TOPICS.find((t) => t.id === topicId);
-        const res = await teachLanguage(targetLang, level, topicObj?.title || topicId);
+        const res = await teachLanguage(targetLang, level, topicObj?.title || topicId, controller.signal);
         setLesson(res);
       } else {
         // Build basic offline generated skeleton if no static file exists
@@ -159,17 +190,19 @@ export const Learn: React.FC = () => {
       }
     } catch (e: any) {
       console.error(e);
-      const isTimeout = e?.message?.includes('taking longer than expected');
       setLesson({
-        title: isTimeout ? "Gemma is taking longer than expected." : "Lesson Load Error",
-        explanation: isTimeout 
-          ? "Gemma is taking longer than expected to generate this lesson. Please check your connection or try again."
-          : "Unable to parse lesson structure from server. Try another topic or verify server formatting.",
+        title: e.message || "Lesson Load Error",
+        explanation: e.message === "Local AI server is offline." 
+          ? "Local AI server is offline. Please start llama-server.exe to generate dynamic lessons."
+          : e.message === "Gemma model is not loaded."
+            ? "Gemma model is not loaded on the local server. Please load the model to proceed."
+            : "Unable to parse lesson structure from server. Verify server configuration or try again.",
         vocabulary: [],
         examples: [],
         quiz: []
       });
     } finally {
+      setAbortController(null);
       setLoading(false);
     }
   };
@@ -254,7 +287,8 @@ export const Learn: React.FC = () => {
                 <select
                   value={targetLang}
                   onChange={(e) => setTargetLang(e.target.value)}
-                  className="w-full bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                  disabled={loading}
+                  className="w-full bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none cursor-pointer disabled:opacity-50"
                 >
                   {LANGUAGES.map((l) => (
                     <option key={l} value={l}>{l}</option>
@@ -267,13 +301,15 @@ export const Learn: React.FC = () => {
                 <div className="flex bg-slate-900 p-1 border border-slate-800 rounded-xl">
                   <button
                     onClick={() => setLevel('Beginner')}
-                    className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg cursor-pointer ${level === 'Beginner' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400'}`}
+                    disabled={loading}
+                    className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg cursor-pointer ${level === 'Beginner' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400'} disabled:opacity-50`}
                   >
                     Beginner
                   </button>
                   <button
                     onClick={() => setLevel('Intermediate')}
-                    className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg cursor-pointer ${level === 'Intermediate' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400'}`}
+                    disabled={loading}
+                    className={`flex-1 py-1.5 text-[11px] font-bold rounded-lg cursor-pointer ${level === 'Intermediate' ? 'bg-emerald-600 text-white shadow' : 'text-slate-400'} disabled:opacity-50`}
                   >
                     Interm.
                   </button>
@@ -298,7 +334,8 @@ export const Learn: React.FC = () => {
                 <button
                   key={topic.id}
                   onClick={() => handleStartLesson(topic.id)}
-                  className="w-full p-4 rounded-2xl glass-card glass-card-hover flex items-center justify-between text-left cursor-pointer"
+                  disabled={loading}
+                  className="w-full p-4 rounded-2xl glass-card glass-card-hover flex items-center justify-between text-left cursor-pointer disabled:opacity-50"
                 >
                   <div className="flex items-center gap-3">
                     <span className="text-2xl">{topic.icon}</span>
@@ -317,12 +354,19 @@ export const Learn: React.FC = () => {
 
       {/* Loading States */}
       {loading && (
-        <div className="py-20 flex flex-col items-center justify-center gap-4 text-center">
+        <div className="py-20 flex flex-col items-center justify-center gap-4 text-center border border-emerald-500/20 bg-slate-900/40 rounded-2xl p-6">
           <div className="w-12 h-12 border-4 border-emerald-500/20 border-t-emerald-500 rounded-full animate-spin"></div>
           <div className="space-y-1">
-            <p className="font-bold text-slate-200 text-sm">Gemma is preparing your lesson...</p>
-            <p className="text-xs text-slate-500">Generating grammar concepts and quiz parameters</p>
+            <p className="font-bold text-slate-200 text-sm">Gemma is generating a response locally…</p>
+            <p className="text-xs text-slate-400">{elapsedSeconds} seconds elapsed.</p>
           </div>
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="px-4 py-2 bg-slate-900 border border-slate-800 hover:text-red-400 text-slate-400 rounded-xl text-xs font-extrabold cursor-pointer"
+          >
+            Cancel
+          </button>
         </div>
       )}
 

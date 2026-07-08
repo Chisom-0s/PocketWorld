@@ -32,6 +32,31 @@ export const More: React.FC = () => {
   const [cultureData, setCultureData] = useState<{
     greetings: string, customs: string, tipping: string, gestures: string, taboos: string
   } | null>(null);
+  const [cultureElapsedSeconds, setCultureElapsedSeconds] = useState(0);
+  const [cultureAbortController, setCultureAbortController] = useState<AbortController | null>(null);
+
+  useEffect(() => {
+    let interval: any;
+    if (cultureLoading) {
+      setCultureElapsedSeconds(0);
+      interval = setInterval(() => {
+        setCultureElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setCultureElapsedSeconds(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [cultureLoading]);
+
+  const handleCancelCulture = () => {
+    if (cultureAbortController) {
+      cultureAbortController.abort();
+      setCultureAbortController(null);
+    }
+    setCultureLoading(false);
+  };
 
   // --- CHAT TAB STATE ---
   const [chatSessions, setChatSessions] = useState<ChatSession[]>([]);
@@ -41,6 +66,30 @@ export const More: React.FC = () => {
   const [chatStreaming, setChatStreaming] = useState(false);
   const [streamedText, setStreamedText] = useState('');
   const [abortController, setAbortController] = useState<AbortController | null>(null);
+  const [chatElapsedSeconds, setChatElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    let interval: any;
+    if (chatStreaming) {
+      setChatElapsedSeconds(0);
+      interval = setInterval(() => {
+        setChatElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setChatElapsedSeconds(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [chatStreaming]);
+
+  const handleCancelChat = () => {
+    if (abortController) {
+      abortController.abort();
+      setAbortController(null);
+    }
+    setChatStreaming(false);
+  };
 
   // --- SETTINGS STATE ---
   const [inputUrl, setInputUrl] = useState(serverUrl);
@@ -103,6 +152,7 @@ export const More: React.FC = () => {
 
   // --- CULTURAL GUIDE LOGIC ---
   const handleGenerateCulture = async () => {
+    if (cultureLoading) return;
     setCultureLoading(true);
     setCultureData(null);
 
@@ -113,10 +163,13 @@ export const More: React.FC = () => {
       return;
     }
 
+    const controller = new AbortController();
+    setCultureAbortController(controller);
+
     // 2. Local AI query
     try {
       if (isOnline) {
-        const res = await generateCultureGuide(cultureCountry);
+        const res = await generateCultureGuide(cultureCountry, controller.signal);
         setCultureData(res);
       } else {
         setCultureData({
@@ -129,15 +182,19 @@ export const More: React.FC = () => {
       }
     } catch (e: any) {
       console.error(e);
-      const isTimeout = e?.message?.includes('taking longer than expected');
       setCultureData({
-        greetings: isTimeout ? "Gemma is taking longer than expected." : "Failed to generate cultural data from server.",
-        customs: isTimeout ? "Gemma is taking longer than expected." : "Verify local llama-server configuration.",
+        greetings: e.message || "Failed to generate cultural data from server.",
+        customs: e.message === "Local AI server is offline." 
+          ? "Local AI server is offline. Please start llama-server.exe."
+          : e.message === "Gemma model is not loaded."
+            ? "Gemma model is not loaded on the local server."
+            : "Verify local llama-server configuration.",
         tipping: "N/A",
         gestures: "N/A",
         taboos: "N/A"
       });
     } finally {
+      setCultureAbortController(null);
       setCultureLoading(false);
     }
   };
@@ -180,9 +237,12 @@ export const More: React.FC = () => {
       await dbService.saveChatSession(session);
     }
 
+    const controller = new AbortController();
+    setAbortController(controller);
+
     try {
       if (isOnline) {
-        const controller = await streamChat(
+        await streamChat(
           updatedMessages.map(m => ({ role: m.role, content: m.content })),
           (chunk) => {
             setStreamedText(prev => prev + chunk);
@@ -214,15 +274,14 @@ export const More: React.FC = () => {
           (err) => {
             console.log("Chat stream error callback triggered:", err);
             setChatStreaming(false);
-            const isTimeout = err?.message?.includes('taking longer than expected');
             setMessages(prev => [...prev, {
               role: 'assistant',
-              content: isTimeout ? "Gemma is taking longer than expected." : "[Stream Error] Failed to generate response from Gemma. Is llama-server.exe running?",
+              content: err?.message || "[Stream Error] Failed to generate response from Gemma. Is llama-server.exe running?",
               timestamp: Date.now()
             }]);
-          }
+          },
+          controller.signal
         );
-        setAbortController(controller);
       } else {
         // Offline Mock Chatbot Response
         setTimeout(() => {
@@ -234,9 +293,16 @@ export const More: React.FC = () => {
           setChatStreaming(false);
         }, 1000);
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
       setChatStreaming(false);
+      setMessages(prev => [...prev, {
+        role: 'assistant',
+        content: e.message || "Failed to generate response from Gemma.",
+        timestamp: Date.now()
+      }]);
+    } finally {
+      setAbortController(null);
     }
   };
 
@@ -397,7 +463,8 @@ export const More: React.FC = () => {
               <select
                 value={cultureCountry}
                 onChange={(e) => setCultureCountry(e.target.value)}
-                className="flex-1 bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none cursor-pointer"
+                disabled={cultureLoading}
+                className="flex-1 bg-slate-900 border border-slate-800 rounded-xl p-2.5 text-xs text-slate-200 focus:outline-none cursor-pointer disabled:opacity-50"
               >
                 <option value="France">France</option>
                 <option value="Spain">Spain</option>
@@ -408,7 +475,7 @@ export const More: React.FC = () => {
               <button
                 onClick={handleGenerateCulture}
                 disabled={cultureLoading}
-                className="px-4 bg-purple-600 hover:bg-purple-500 disabled:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer"
+                className="px-4 bg-purple-600 hover:bg-purple-500 disabled:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center gap-1 cursor-pointer disabled:opacity-50"
               >
                 <Sparkles className="w-3.5 h-3.5" />
                 Dossier
@@ -417,9 +484,19 @@ export const More: React.FC = () => {
           </div>
 
           {cultureLoading && (
-            <div className="py-12 flex flex-col items-center justify-center gap-3 text-center">
+            <div className="py-12 flex flex-col items-center justify-center gap-3 text-center border border-purple-500/20 bg-slate-900/40 rounded-2xl p-6">
               <div className="w-8 h-8 border-4 border-purple-500/20 border-t-purple-500 rounded-full animate-spin"></div>
-              <p className="text-xs text-slate-400">Gemma is analyzing customs & taboos...</p>
+              <div className="space-y-1">
+                <p className="font-bold text-slate-200 text-xs">Gemma is generating a response locally…</p>
+                <p className="text-[10px] text-slate-400">{cultureElapsedSeconds} seconds elapsed.</p>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancelCulture}
+                className="px-4 py-1.5 bg-slate-900 border border-slate-800 hover:text-red-400 text-slate-400 rounded-xl text-xs font-extrabold cursor-pointer"
+              >
+                Cancel
+              </button>
             </div>
           )}
 
@@ -470,7 +547,8 @@ export const More: React.FC = () => {
             <select
               value={activeSessionId || ''}
               onChange={(e) => handleSelectSession(e.target.value)}
-              className="flex-1 bg-slate-900 border border-slate-800 rounded-xl p-2 text-xs text-slate-200 focus:outline-none cursor-pointer"
+              disabled={chatStreaming}
+              className="flex-1 bg-slate-900 border border-slate-800 rounded-xl p-2 text-xs text-slate-200 focus:outline-none cursor-pointer disabled:opacity-50"
             >
               {chatSessions.map((s) => (
                 <option key={s.id} value={s.id}>{s.title}</option>
@@ -482,7 +560,8 @@ export const More: React.FC = () => {
 
             <button
               onClick={handleNewChat}
-              className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl cursor-pointer"
+              disabled={chatStreaming}
+              className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-xl cursor-pointer disabled:opacity-50"
             >
               + New Chat
             </button>
@@ -521,6 +600,26 @@ export const More: React.FC = () => {
               )}
             </div>
 
+            {/* Loading Indicator with cancel */}
+            {chatStreaming && (
+              <div className="flex items-center justify-between gap-3 text-xs bg-slate-900/80 border border-slate-850 p-2.5 rounded-xl">
+                <div className="flex items-center gap-2">
+                  <div className="w-4 h-4 border-2 border-blue-500/20 border-t-blue-500 rounded-full animate-spin"></div>
+                  <div className="text-left">
+                    <p className="font-bold text-slate-200">Gemma is generating a response locally…</p>
+                    <p className="text-[10px] text-slate-400">{chatElapsedSeconds} seconds elapsed.</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancelChat}
+                  className="px-2.5 py-1 bg-slate-800 hover:text-red-400 border border-slate-700 text-slate-400 rounded-lg font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
+
             {/* Input Form */}
             {activeSessionId && (
               <form onSubmit={handleSendChatMessage} className="flex gap-2 pt-2 border-t border-slate-900">
@@ -535,7 +634,7 @@ export const More: React.FC = () => {
                 <button
                   type="submit"
                   disabled={chatStreaming || !chatInput.trim()}
-                  className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-850 disabled:text-slate-600 text-white rounded-xl cursor-pointer"
+                  className="p-2 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-855 disabled:text-slate-600 text-white rounded-xl cursor-pointer"
                 >
                   <Send className="w-4 h-4" />
                 </button>

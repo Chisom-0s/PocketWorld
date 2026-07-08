@@ -34,6 +34,33 @@ export const Emergency: React.FC = () => {
   const [icePhone, setIcePhone] = useState('');
   const [savedIce, setSavedIce] = useState<{ name: string, phone: string } | null>(null);
 
+  // Loading timer & manual cancel
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [abortController, setAbortController] = useState<AbortController | null>(null);
+
+  useEffect(() => {
+    let interval: any;
+    if (loading) {
+      setElapsedSeconds(0);
+      interval = setInterval(() => {
+        setElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setElapsedSeconds(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [loading]);
+
+  const handleCancel = () => {
+    if (abortController) {
+      abortController.abort();
+      setAbortController(null);
+    }
+    setLoading(false);
+  };
+
   useEffect(() => {
     const loadIce = async () => {
       try {
@@ -59,6 +86,7 @@ export const Emergency: React.FC = () => {
   };
 
   const handleEmergencySelect = async (category: string) => {
+    if (loading) return;
     setActiveCategory(category);
     setLoading(true);
     setPhrase('');
@@ -78,9 +106,12 @@ export const Emergency: React.FC = () => {
     }
 
     // 2. Query Gemma local server if online
+    const controller = new AbortController();
+    setAbortController(controller);
+
     try {
       if (isOnline) {
-        const res = await generateEmergencyPhrase(category, targetLang);
+        const res = await generateEmergencyPhrase(category, targetLang, controller.signal);
         setPhrase(res.phrase);
         setTranslation(res.translation);
         setPronunciation(res.pronunciation);
@@ -98,17 +129,17 @@ export const Emergency: React.FC = () => {
       }
     } catch (e: any) {
       console.error(e);
-      const isTimeout = e?.message?.includes('taking longer than expected');
-      setTranslation(isTimeout ? "Gemma is taking longer than expected." : "Help! Medical / Police emergency.");
+      setTranslation(e.message || "Emergency Help Needed!");
       setPronunciation("N/A");
     } finally {
+      setAbortController(null);
       setLoading(false);
     }
   };
 
   const handleCustomEmergencySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!customEmergency.trim()) return;
+    if (!customEmergency.trim() || loading) return;
 
     setLoading(true);
     setActiveCategory('custom');
@@ -117,9 +148,12 @@ export const Emergency: React.FC = () => {
     setPronunciation('');
     setInstructions([]);
 
+    const controller = new AbortController();
+    setAbortController(controller);
+
     try {
       if (isOnline) {
-        const res = await generateEmergencyPhrase(customEmergency, targetLang);
+        const res = await generateEmergencyPhrase(customEmergency, targetLang, controller.signal);
         setTranslation(res.translation);
         setPronunciation(res.pronunciation);
         setInstructions(res.instructions);
@@ -133,9 +167,9 @@ export const Emergency: React.FC = () => {
       }
     } catch (err: any) {
       console.error(err);
-      const isTimeout = err?.message?.includes('taking longer than expected');
-      setTranslation(isTimeout ? "Gemma is taking longer than expected." : "Emergency Help Needed!");
+      setTranslation(err.message || "Emergency Help Needed!");
     } finally {
+      setAbortController(null);
       setLoading(false);
     }
   };
@@ -181,7 +215,8 @@ export const Emergency: React.FC = () => {
           <select
             value={targetLang}
             onChange={(e) => setTargetLang(e.target.value)}
-            className="bg-red-800 border border-red-700 rounded-lg py-1 px-2.5 font-bold focus:outline-none cursor-pointer"
+            disabled={loading}
+            className="bg-red-800 border border-red-700 rounded-lg py-1 px-2.5 font-bold focus:outline-none cursor-pointer disabled:opacity-50"
           >
             <option value="French">French (Paris Demo)</option>
             <option value="Spanish">Spanish</option>
@@ -197,7 +232,8 @@ export const Emergency: React.FC = () => {
           <button
             key={cat.id}
             onClick={() => handleEmergencySelect(cat.id)}
-            className={`w-full p-4 border rounded-2xl flex flex-col items-center gap-2 text-center transition-all cursor-pointer ${cat.color} ${activeCategory === cat.id ? 'ring-2 ring-red-500 scale-98 shadow-inner' : 'hover:scale-102 hover:shadow-md'}`}
+            disabled={loading}
+            className={`w-full p-4 border rounded-2xl flex flex-col items-center gap-2 text-center transition-all cursor-pointer ${cat.color} ${activeCategory === cat.id ? 'ring-2 ring-red-500 scale-98 shadow-inner' : 'hover:scale-102 hover:shadow-md'} disabled:opacity-50`}
           >
             <div className="p-3 bg-slate-900/60 rounded-full border border-slate-800">{cat.icon}</div>
             <span className="font-bold text-xs text-slate-200">{cat.label}</span>
@@ -213,13 +249,15 @@ export const Emergency: React.FC = () => {
             type="text"
             value={customEmergency}
             onChange={(e) => setCustomEmergency(e.target.value)}
+            disabled={loading}
             placeholder="e.g. I lost my passport / Where is the pharmacy?"
-            className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-red-500"
+            className="flex-1 bg-slate-900 border border-slate-800 rounded-xl px-3 py-2 text-xs text-slate-200 focus:outline-none focus:border-red-500 disabled:opacity-50"
             required
           />
           <button
             type="submit"
-            className="px-4 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-xl cursor-pointer"
+            disabled={loading || !customEmergency.trim()}
+            className="px-4 bg-red-600 hover:bg-red-500 text-white font-bold text-xs rounded-xl cursor-pointer disabled:opacity-50"
           >
             Translate
           </button>
@@ -228,9 +266,19 @@ export const Emergency: React.FC = () => {
 
       {/* Output Panel */}
       {loading && (
-        <div className="py-12 glass-panel rounded-2xl flex flex-col items-center justify-center gap-3 text-center">
+        <div className="py-12 glass-panel rounded-2xl flex flex-col items-center justify-center gap-3 text-center border-red-500/20 bg-slate-900/40">
           <div className="w-8 h-8 border-4 border-red-500/20 border-t-red-500 rounded-full animate-spin"></div>
-          <p className="text-xs text-slate-400 font-medium">Translating emergency phrase...</p>
+          <div className="space-y-1">
+            <p className="font-bold text-slate-200 text-xs">Gemma is generating a response locally…</p>
+            <p className="text-[10px] text-slate-400">{elapsedSeconds} seconds elapsed.</p>
+          </div>
+          <button
+            type="button"
+            onClick={handleCancel}
+            className="px-4 py-1.5 bg-slate-900 border border-slate-800 hover:text-red-400 text-slate-400 rounded-xl text-xs font-extrabold cursor-pointer"
+          >
+            Cancel
+          </button>
         </div>
       )}
 

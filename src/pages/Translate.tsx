@@ -38,6 +38,33 @@ export const Translate: React.FC = () => {
   const [convoPron2, setConvoPron2] = useState('');
   const [convoActive, setConvoActive] = useState<1 | 2>(1);
 
+  // Loading timer & manual cancel
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+  const [abortController, setAbortController] = useState<AbortController | null>(null);
+
+  useEffect(() => {
+    let interval: any;
+    if (loading) {
+      setElapsedSeconds(0);
+      interval = setInterval(() => {
+        setElapsedSeconds((prev) => prev + 1);
+      }, 1000);
+    } else {
+      setElapsedSeconds(0);
+    }
+    return () => {
+      if (interval) clearInterval(interval);
+    };
+  }, [loading]);
+
+  const handleCancel = () => {
+    if (abortController) {
+      abortController.abort();
+      setAbortController(null);
+    }
+    setLoading(false);
+  };
+
   // Load history
   const loadHistory = async () => {
     try {
@@ -54,6 +81,7 @@ export const Translate: React.FC = () => {
 
   // Swap Languages
   const handleSwapLanguages = () => {
+    if (loading) return;
     setSourceLang(targetLang);
     setTargetLang(sourceLang);
     setInputText(translatedText);
@@ -65,17 +93,15 @@ export const Translate: React.FC = () => {
 
   // Perform translation
   const handleTranslate = async (textToTranslate = inputText) => {
-    if (!textToTranslate.trim()) return;
+    if (!textToTranslate.trim() || loading) return;
     setLoading(true);
     setFavoriteId(null);
 
     // 1. OFFLINE FALLBACK DICTIONARY CHECK FIRST (FAST & NO NETWORK REQUIRED)
-    // If the text matches a greeting/food item or emergency in our static phrasebook
     let fallbackFound = false;
     const cleanText = textToTranslate.trim().toLowerCase();
 
     if (!isOnline) {
-      // Check static phrasebook templates
       for (const cat of Object.keys(STATIC_PHRASEBOOK)) {
         const item = STATIC_PHRASEBOOK[cat].find(
           (p) => p.phrase.toLowerCase() === cleanText
@@ -91,7 +117,6 @@ export const Translate: React.FC = () => {
     }
 
     if (fallbackFound) {
-      // Save static translate to DB
       const record = {
         sourceText: textToTranslate,
         sourceLang,
@@ -109,14 +134,16 @@ export const Translate: React.FC = () => {
     }
 
     // 2. CONNECT TO LOCAL GEMMA SERVER
+    const controller = new AbortController();
+    setAbortController(controller);
+
     try {
       if (isOnline) {
-        const res = await translateText(textToTranslate, sourceLang, targetLang);
+        const res = await translateText(textToTranslate, sourceLang, targetLang, controller.signal);
         setTranslatedText(res.translation);
         setPronunciation(res.pronunciation);
         setLiteralMeaning(res.literal_meaning);
 
-        // Store in IndexedDB
         const record = {
           sourceText: textToTranslate,
           sourceLang,
@@ -128,11 +155,9 @@ export const Translate: React.FC = () => {
           timestamp: Date.now()
         };
         const id = await dbService.addTranslation(record);
-        // Track record id in case we favorite it immediately
         setFavoriteId(id);
         loadHistory();
       } else {
-        // Mock translate if completely offline and not in static dictionary
         const mockTranslation = `[Offline Mode] Unable to translate "${textToTranslate}". Connect to Gemma.`;
         setTranslatedText(mockTranslation);
         setPronunciation("N/A");
@@ -140,9 +165,9 @@ export const Translate: React.FC = () => {
       }
     } catch (e: any) {
       console.error(e);
-      const isTimeout = e?.message?.includes('taking longer than expected');
-      setTranslatedText(isTimeout ? "Gemma is taking longer than expected." : "Translation Error. Please verify local server is running.");
+      setTranslatedText(e.message || "Unexpected response from Gemma.");
     } finally {
+      setAbortController(null);
       setLoading(false);
     }
   };
@@ -151,15 +176,18 @@ export const Translate: React.FC = () => {
   const handleConvoTranslate = async (user: 1 | 2) => {
     const isUser1 = user === 1;
     const text = isUser1 ? convoText1 : convoText2;
-    if (!text.trim()) return;
+    if (!text.trim() || loading) return;
 
     setLoading(true);
     const src = isUser1 ? sourceLang : targetLang;
     const dest = isUser1 ? targetLang : sourceLang;
 
+    const controller = new AbortController();
+    setAbortController(controller);
+
     try {
       if (isOnline) {
-        const res = await translateText(text, src, dest);
+        const res = await translateText(text, src, dest, controller.signal);
         if (isUser1) {
           setConvoTrans1(res.translation);
           setConvoPron1(res.pronunciation);
@@ -168,7 +196,6 @@ export const Translate: React.FC = () => {
           setConvoPron2(res.pronunciation);
         }
 
-        // Store record
         await dbService.addTranslation({
           sourceText: text,
           sourceLang: src,
@@ -192,8 +219,7 @@ export const Translate: React.FC = () => {
       }
     } catch (e: any) {
       console.error(e);
-      const isTimeout = e?.message?.includes('taking longer than expected');
-      const errorMsg = isTimeout ? "Gemma is taking longer than expected." : "Error: Cannot reach local Gemma.";
+      const errorMsg = e.message || "Unexpected response from Gemma.";
       if (isUser1) {
         setConvoTrans1(errorMsg);
         setConvoPron1("N/A");
@@ -202,6 +228,7 @@ export const Translate: React.FC = () => {
         setConvoPron2("N/A");
       }
     } finally {
+      setAbortController(null);
       setLoading(false);
     }
   };
@@ -246,14 +273,16 @@ export const Translate: React.FC = () => {
       <div className="flex rounded-xl p-1 bg-slate-900 border border-slate-800">
         <button
           onClick={() => setMode('text')}
-          className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer ${mode === 'text' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}
+          disabled={loading}
+          className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer ${mode === 'text' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'} disabled:opacity-50`}
         >
           <Languages className="w-4 h-4" />
           Text Mode
         </button>
         <button
           onClick={() => setMode('conversation')}
-          className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer ${mode === 'conversation' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'}`}
+          disabled={loading}
+          className={`flex-1 py-2 text-xs font-bold rounded-lg flex items-center justify-center gap-1.5 cursor-pointer ${mode === 'conversation' ? 'bg-blue-600 text-white shadow-md' : 'text-slate-400 hover:text-slate-200'} disabled:opacity-50`}
         >
           <MessageSquare className="w-4 h-4" />
           Conversation Split
@@ -269,7 +298,8 @@ export const Translate: React.FC = () => {
             <select
               value={sourceLang}
               onChange={(e) => setSourceLang(e.target.value)}
-              className="bg-slate-900/60 text-slate-200 font-semibold text-xs border border-slate-800 rounded-lg p-2 flex-1 cursor-pointer focus:outline-none focus:border-blue-500"
+              disabled={loading}
+              className="bg-slate-900/60 text-slate-200 font-semibold text-xs border border-slate-800 rounded-lg p-2 flex-1 cursor-pointer focus:outline-none focus:border-blue-500 disabled:opacity-50"
             >
               {LANGUAGES.map((l) => (
                 <option key={l} value={l}>{l}</option>
@@ -278,7 +308,8 @@ export const Translate: React.FC = () => {
 
             <button
               onClick={handleSwapLanguages}
-              className="p-2 bg-slate-800/80 hover:bg-slate-700/80 rounded-xl text-slate-300 border border-slate-700/50 cursor-pointer"
+              disabled={loading}
+              className="p-2 bg-slate-800/80 hover:bg-slate-700/80 rounded-xl text-slate-300 border border-slate-700/50 cursor-pointer disabled:opacity-50"
             >
               <ArrowUpDown className="w-4 h-4 rotate-90" />
             </button>
@@ -287,7 +318,8 @@ export const Translate: React.FC = () => {
             <select
               value={targetLang}
               onChange={(e) => setTargetLang(e.target.value)}
-              className="bg-slate-900/60 text-slate-200 font-semibold text-xs border border-slate-800 rounded-lg p-2 flex-1 cursor-pointer focus:outline-none focus:border-blue-500"
+              disabled={loading}
+              className="bg-slate-900/60 text-slate-200 font-semibold text-xs border border-slate-800 rounded-lg p-2 flex-1 cursor-pointer focus:outline-none focus:border-blue-500 disabled:opacity-50"
             >
               {LANGUAGES.map((l) => (
                 <option key={l} value={l}>{l}</option>
@@ -302,13 +334,14 @@ export const Translate: React.FC = () => {
               <textarea
                 value={inputText}
                 onChange={(e) => setInputText(e.target.value)}
+                disabled={loading}
                 placeholder={`Type anything in ${sourceLang}...`}
-                className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none min-h-[100px] resize-none"
+                className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-500 focus:outline-none min-h-[100px] resize-none disabled:opacity-50"
               ></textarea>
               <div className="flex justify-between items-center mt-2 pt-2 border-t border-slate-800/50">
                 <button
                   onClick={() => handleSpeak(inputText, sourceLang)}
-                  disabled={!inputText.trim()}
+                  disabled={loading || !inputText.trim()}
                   className="p-2 text-slate-400 hover:text-slate-200 disabled:opacity-30 cursor-pointer"
                 >
                   <Volume2 className="w-4 h-4" />
@@ -323,6 +356,24 @@ export const Translate: React.FC = () => {
                 </button>
               </div>
             </div>
+
+            {/* Custom timer and cancel UI */}
+            {loading && (
+              <div className="rounded-2xl p-4 glass-card flex flex-col items-center justify-center gap-3 text-center border-blue-500/20 bg-slate-900/40">
+                <div className="w-8 h-8 border-4 border-blue-500/20 border-t-blue-500 rounded-full animate-spin"></div>
+                <div className="space-y-1">
+                  <p className="font-bold text-slate-200 text-xs">Gemma is generating a response locally…</p>
+                  <p className="text-[10px] text-slate-400">{elapsedSeconds} seconds elapsed.</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="px-4 py-1.5 bg-slate-900 border border-slate-800 hover:text-red-400 text-slate-400 rounded-xl text-xs font-extrabold cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
 
             {/* Output Card */}
             {translatedText && (
@@ -424,8 +475,9 @@ export const Translate: React.FC = () => {
               <textarea
                 value={convoText1}
                 onChange={(e) => setConvoText1(e.target.value)}
+                disabled={loading}
                 placeholder={`Type to translate to ${targetLang}...`}
-                className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-600 focus:outline-none resize-none text-right"
+                className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-600 focus:outline-none resize-none text-right disabled:opacity-50"
               ></textarea>
               {convoTrans1 && (
                 <div className="pt-2 border-t border-slate-900 text-right space-y-1">
@@ -441,19 +493,39 @@ export const Translate: React.FC = () => {
               <button
                 onClick={() => handleConvoTranslate(1)}
                 disabled={loading || !convoText1.trim()}
-                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white rounded-lg cursor-pointer"
+                className="px-4 py-1.5 bg-blue-600 hover:bg-blue-500 text-xs font-bold text-white rounded-lg cursor-pointer disabled:opacity-50"
               >
                 Send ({targetLang})
               </button>
               <button
                 onClick={() => handleSpeak(convoTrans1, targetLang)}
-                disabled={!convoTrans1}
+                disabled={loading || !convoTrans1}
                 className="p-2 text-slate-400 hover:text-slate-200 disabled:opacity-30 cursor-pointer"
               >
                 <Volume2 className="w-4 h-4" />
               </button>
             </div>
           </div>
+
+          {/* Loading Indicator for Convo */}
+          {loading && (
+            <div className="rounded-2xl p-3 glass-card flex items-center justify-between gap-3 text-center border-blue-500/20 bg-slate-900/40 text-xs">
+              <div className="flex items-center gap-2">
+                <div className="w-4 h-4 border-2 border-blue-500/20 border-t-blue-500 rounded-full animate-spin"></div>
+                <div className="text-left">
+                  <p className="font-bold text-slate-200">Gemma is generating a response locally…</p>
+                  <p className="text-[10px] text-slate-400">{elapsedSeconds} seconds elapsed.</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="px-3 py-1 bg-slate-900 border border-slate-800 hover:text-red-400 text-slate-400 rounded-lg font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+            </div>
+          )}
 
           {/* Divider */}
           <div className="h-px bg-slate-800 flex items-center justify-center my-1">
@@ -467,8 +539,9 @@ export const Translate: React.FC = () => {
               <textarea
                 value={convoText2}
                 onChange={(e) => setConvoText2(e.target.value)}
+                disabled={loading}
                 placeholder={`Type to translate to ${sourceLang}...`}
-                className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-600 focus:outline-none resize-none"
+                className="w-full bg-transparent text-sm text-slate-100 placeholder-slate-600 focus:outline-none resize-none disabled:opacity-50"
               ></textarea>
               {convoTrans2 && (
                 <div className="pt-2 border-t border-slate-900 text-left space-y-1">
@@ -483,7 +556,7 @@ export const Translate: React.FC = () => {
             <div className="flex items-center justify-between mt-4">
               <button
                 onClick={() => handleSpeak(convoTrans2, sourceLang)}
-                disabled={!convoTrans2}
+                disabled={loading || !convoTrans2}
                 className="p-2 text-slate-400 hover:text-slate-200 disabled:opacity-30 cursor-pointer"
               >
                 <Volume2 className="w-4 h-4" />
@@ -491,7 +564,7 @@ export const Translate: React.FC = () => {
               <button
                 onClick={() => handleConvoTranslate(2)}
                 disabled={loading || !convoText2.trim()}
-                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white rounded-lg cursor-pointer"
+                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-xs font-bold text-white rounded-lg cursor-pointer disabled:opacity-50"
               >
                 Send ({sourceLang})
               </button>
