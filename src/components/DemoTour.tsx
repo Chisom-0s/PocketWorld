@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
-import { Sparkles, ArrowRight, ArrowLeft, X, Check, MapPin, MessageSquare, AlertTriangle, HelpCircle } from 'lucide-react';
+import { Sparkles, ArrowRight, ArrowLeft, X, MapPin, Navigation, Search, AlertTriangle, GraduationCap } from 'lucide-react';
 import { dbService } from '../services/db';
 
 interface TourStep {
@@ -38,52 +38,43 @@ export const DemoTour: React.FC = () => {
 
   const tourSteps: TourStep[] = [
     {
-      title: "1. Land at CDG Airport (Offline Maps)",
-      scenario: "Tobi (Nigerian student) lands in Paris with no internet. He must find transit to his hotel.",
-      instructions: "Click to explore the offline map of CDG Airport and fly to your hotel destination.",
+      title: "1. Arrive at Onitsha Tracas Park",
+      scenario: "Two newly admitted students arrive at Onitsha with poor internet. They need to find their way to COOU Uli Campus.",
+      instructions: "View the route from Tracas Motor Park to COOU Main Gate on the offline campus map.",
       targetPath: "/maps",
-      icon: <MapPin className="w-5 h-5 text-sky-400" />,
+      icon: <Navigation className="w-5 h-5 text-purple-400" />,
       action: () => {
-        navigate('/maps?lat=49.0097&lng=2.5479');
+        navigate('/maps?lat=6.1450&lng=6.7867');
       }
     },
     {
-      title: "2. Speak with Ticket Clerk (Translator)",
-      scenario: "Tobi is at the airport train station but the clerk only speaks French. He needs to ask how to buy a ticket.",
-      instructions: "We will auto-populate the translation text to ask: 'Where is the train station?'",
-      targetPath: "/translate",
-      icon: <MessageSquare className="w-5 h-5 text-blue-400" />,
+      title: "2. Arrive at COOU Main Gate",
+      scenario: "After a 2-hour bus ride, the students arrive at COOU Uli Main Gate. They need to find the Administrative Building for clearance.",
+      instructions: "Use the campus navigator to find the Admin Building and navigate there from the Main Gate.",
+      targetPath: "/maps",
+      icon: <MapPin className="w-5 h-5 text-emerald-400" />,
       action: () => {
-        navigate('/translate');
-        // Let's seed a small timeout so the DOM mounts, then fill the inputs
-        setTimeout(() => {
-          const textarea = document.querySelector('textarea');
-          if (textarea) {
-            const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-            nativeInputValueSetter?.call(textarea, "Where is the train station?");
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-          }
-        }, 300);
+        navigate('/maps?lat=5.7935&lng=6.8330');
       }
     },
     {
-      title: "3. Dining Allergies (Survival Phrasebook)",
-      scenario: "Tobi reaches hotel and goes out for dinner. He has a peanut allergy and must tell the waiter.",
-      instructions: "Open the offline food phrasebook to view the safety warning for nut allergies.",
-      targetPath: "/more",
-      icon: <HelpCircle className="w-5 h-5 text-amber-400" />,
+      title: "3. Find the Library (Offline Search)",
+      scenario: "After clearance, the students want to find the University Library to study. They use PocketWorld's offline search.",
+      instructions: "Search for 'Library' in the campus search bar — it works completely offline!",
+      targetPath: "/maps",
+      icon: <Search className="w-5 h-5 text-sky-400" />,
       action: () => {
-        navigate('/more?tab=phrasebook');
+        navigate('/maps?lat=5.7918&lng=6.8365');
       }
     },
     {
-      title: "4. Crisis: Medical Emergency (Emergency Mode)",
-      scenario: "Tobi wakes up feeling ill in his hotel. He needs a doctor immediately.",
-      instructions: "Open the high-contrast Emergency Mode to translate 'Hospital / I need a doctor' to French.",
-      targetPath: "/emergency",
+      title: "4. Emergency: 'I Am Lost!'",
+      scenario: "One student gets disoriented trying to find the Hostels at night. They press the 'I Am Lost' button.",
+      instructions: "PocketWorld highlights all major landmarks and shows the nearest safe location with directions.",
+      targetPath: "/maps",
       icon: <AlertTriangle className="w-5 h-5 text-red-500 animate-pulse" />,
       action: () => {
-        navigate('/emergency');
+        navigate('/maps?lat=5.7920&lng=6.8340');
       }
     }
   ];
@@ -125,8 +116,8 @@ export const DemoTour: React.FC = () => {
       {/* Header */}
       <div className="flex justify-between items-center border-b border-slate-850 pb-2.5">
         <div className="flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-blue-400 animate-pulse" />
-          <span className="font-extrabold text-[11px] text-blue-400 uppercase tracking-wider">Paris Survival Demo</span>
+          <GraduationCap className="w-4 h-4 text-blue-400 animate-pulse" />
+          <span className="font-extrabold text-[11px] text-blue-400 uppercase tracking-wider">COOU Uli Campus Demo</span>
         </div>
         <button
           onClick={() => setActive(false)}

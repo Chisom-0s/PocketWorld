@@ -1,13 +1,22 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useCallback } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { 
-  MapPin, Bookmark, Download, Navigation, 
-  Trash2, Plus, Info, Check, CloudLightning, Loader2 
+import {
+  MapPin, Download, Navigation, Trash2, Plus, Info, Loader2,
+  Search, Route, ChevronDown, ChevronUp, AlertTriangle,
+  Clock, Compass, GraduationCap, X, ChevronRight, ChevronLeft,
+  Footprints, BookOpen, Sparkles
 } from 'lucide-react';
 import { dbService, PlaceRecord } from '../services/db';
 import { useGemma } from '../context/GemmaContext';
+import { CampusAIGuide } from '../components/CampusAIGuide';
+import {
+  CAMPUS_LOCATIONS, CAMPUS_ROUTES, GUIDED_TOUR_STOPS,
+  CAMPUS_CENTER, CAMPUS_ZOOM, CATEGORY_COLORS,
+  searchCampusLocations, findNearestLocation,
+  type CampusLocation, type CampusRoute, type CampusCategory
+} from '../data/campusData';
 
 // Fix default marker icon issues in Vite
 import markerIcon from 'leaflet/dist/images/marker-icon.png';
@@ -21,12 +30,37 @@ const DefaultIcon = L.icon({
   popupAnchor: [1, -34]
 });
 
-// Preloaded Places for the Paris Scenario
-const PARIS_PRELOADS = [
-  { name: 'Charles de Gaulle Airport (CDG)', lat: 49.0097, lng: 2.5479, category: 'Transit', notes: 'Arrival point. Need to find RER B train to center.' },
-  { name: 'Hotel de Ville (Accommodation)', lat: 48.8566, lng: 2.3522, category: 'Hotel', notes: 'My hotel in central Paris.' },
-  { name: 'Eiffel Tower', lat: 48.8584, lng: 2.2945, category: 'Sightseeing', notes: 'Iconic tourist destination.' }
-];
+// Build a custom colored circle marker
+function createCampusMarker(loc: CampusLocation, isHighlighted = false): L.CircleMarker {
+  const color = CATEGORY_COLORS[loc.category] || '#3B82F6';
+  const radius = isHighlighted ? 14 : 8;
+
+  return L.circleMarker([loc.lat, loc.lng], {
+    radius,
+    fillColor: color,
+    color: isHighlighted ? '#FFFFFF' : color,
+    weight: isHighlighted ? 3 : 2,
+    opacity: 1,
+    fillOpacity: isHighlighted ? 0.9 : 0.7,
+  });
+}
+
+function buildPopupHtml(loc: CampusLocation): string {
+  const color = CATEGORY_COLORS[loc.category] || '#3B82F6';
+  return `
+    <div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 180px; padding: 4px;">
+      <div style="display: flex; align-items: center; gap: 6px; margin-bottom: 6px;">
+        <span style="font-size: 18px;">${loc.icon}</span>
+        <h4 style="font-weight: 800; font-size: 12px; color: #1E293B; margin: 0;">${loc.name}</h4>
+      </div>
+      <span style="display: inline-block; font-size: 9px; background: ${color}20; color: ${color}; padding: 2px 8px; border-radius: 20px; font-weight: 700; margin-bottom: 6px;">${loc.category}</span>
+      <p style="font-size: 10px; color: #64748B; margin: 4px 0; line-height: 1.4;">${loc.description.substring(0, 120)}${loc.description.length > 120 ? '...' : ''}</p>
+      <div style="font-size: 9px; color: #94A3B8; margin-top: 4px;">
+        🕐 ${loc.openingHours}
+      </div>
+    </div>
+  `;
+}
 
 export const Maps: React.FC = () => {
   const [searchParams] = useSearchParams();
@@ -34,80 +68,107 @@ export const Maps: React.FC = () => {
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markersGroupRef = useRef<L.LayerGroup | null>(null);
+  const routeLayerRef = useRef<L.LayerGroup | null>(null);
 
   // States
   const [savedPlaces, setSavedPlaces] = useState<PlaceRecord[]>([]);
-  const [placeName, setPlaceName] = useState('');
-  const [placeCategory, setPlaceCategory] = useState('Transit');
-  const [placeNotes, setPlaceNotes] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
-  const [currentCoords, setCurrentCoords] = useState<{ lat: number, lng: number }>({ lat: 48.8566, lng: 2.3522 }); // Paris Center default
-  
+  const [placeName, setPlaceName] = useState('');
+  const [placeCategory, setPlaceCategory] = useState('Academic');
+  const [placeNotes, setPlaceNotes] = useState('');
+  const [currentCoords, setCurrentCoords] = useState<{ lat: number, lng: number }>({ lat: CAMPUS_CENTER[0], lng: CAMPUS_CENTER[1] });
+
   // Downloader State
   const [downloading, setDownloading] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
   const [downloadTotal, setDownloadTotal] = useState(0);
   const [tileCount, setTileCount] = useState(0);
 
-  // Directions
-  const [directionsActive, setDirectionsActive] = useState(false);
-  const [routePolyline, setRoutePolyline] = useState<L.Polyline | null>(null);
+  // Search
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchResults, setSearchResults] = useState<CampusLocation[]>([]);
+  const [showSearch, setShowSearch] = useState(false);
 
-  // Load Saved places
-  const loadPlaces = async () => {
-    try {
-      const places = await dbService.getPlaces();
-      if (places.length === 0) {
-        // Pre-fill with Paris Demo places on first load
-        for (const p of PARIS_PRELOADS) {
-          await dbService.savePlace({
-            id: p.name.replace(/\s+/g, '-').toLowerCase(),
-            name: p.name,
-            lat: p.lat,
-            lng: p.lng,
-            category: p.category,
-            notes: p.notes,
-            isFavorite: true,
-            timestamp: Date.now()
-          });
-        }
-        const updated = await dbService.getPlaces();
-        setSavedPlaces(updated);
-      } else {
-        setSavedPlaces(places);
+  // Routes
+  const [activeRoute, setActiveRoute] = useState<CampusRoute | null>(null);
+  const [showRoutes, setShowRoutes] = useState(false);
+
+  // Guided Tour (New Student Mode)
+  const [tourActive, setTourActive] = useState(false);
+  const [tourStep, setTourStep] = useState(0);
+
+  // I Am Lost Mode
+  const [lostMode, setLostMode] = useState(false);
+  const [nearestLocation, setNearestLocation] = useState<CampusLocation | null>(null);
+
+  // Location Cards
+  const [showLocations, setShowLocations] = useState(false);
+  const [selectedLocation, setSelectedLocation] = useState<CampusLocation | null>(null);
+
+  // ---------------------------------------------------------------------------
+  // Seed campus locations into IndexedDB
+  // ---------------------------------------------------------------------------
+  const seedCampusLocations = async () => {
+    const existing = await dbService.getPlaces();
+    const hasCampusData = existing.some(p => p.id === 'main-gate' || p.id === 'faculty-science');
+
+    if (!hasCampusData) {
+      // Clear old Paris data
+      for (const place of existing) {
+        if (place.id) await dbService.deletePlace(place.id);
       }
-      const count = await dbService.getMapTileCount();
-      setTileCount(count);
-    } catch (e) {
-      console.error(e);
+
+      // Seed campus locations
+      for (const loc of CAMPUS_LOCATIONS) {
+        await dbService.savePlace({
+          id: loc.id,
+          name: loc.name,
+          lat: loc.lat,
+          lng: loc.lng,
+          category: loc.category,
+          description: loc.description,
+          openingHours: loc.openingHours,
+          notes: loc.notes,
+          icon: loc.icon,
+          landmarks: loc.landmarks,
+          isFavorite: true,
+          timestamp: Date.now()
+        });
+      }
     }
+
+    const places = await dbService.getPlaces();
+    setSavedPlaces(places);
+    const count = await dbService.getMapTileCount();
+    setTileCount(count);
   };
 
+  // ---------------------------------------------------------------------------
   // Initialize Map
+  // ---------------------------------------------------------------------------
   useEffect(() => {
     if (!mapContainerRef.current || mapRef.current) return;
 
-    // Read initial coords from search params if present
     const paramLat = searchParams.get('lat');
     const paramLng = searchParams.get('lng');
-    const startLat = paramLat ? parseFloat(paramLat) : 48.8566;
-    const startLng = paramLng ? parseFloat(paramLng) : 2.3522;
+    const startLat = paramLat ? parseFloat(paramLat) : CAMPUS_CENTER[0];
+    const startLng = paramLng ? parseFloat(paramLng) : CAMPUS_CENTER[1];
     setCurrentCoords({ lat: startLat, lng: startLng });
 
-    // Initialize Leaflet map
     const map = L.map(mapContainerRef.current, {
       center: [startLat, startLng],
-      zoom: 13,
+      zoom: paramLat ? 16 : CAMPUS_ZOOM,
       zoomControl: true,
       attributionControl: false
     });
 
     mapRef.current = map;
     markersGroupRef.current = L.layerGroup().addTo(map);
+    routeLayerRef.current = L.layerGroup().addTo(map);
 
-    // CUSTOM OFFLINE TILE LAYER WRAPPER
+    // CUSTOM OFFLINE TILE LAYER
     const OfflineTileLayer = L.TileLayer.extend({
-      createTile: function(coords: any, done: any) {
+      createTile: function (coords: any, done: any) {
         const tile = document.createElement('img');
         const z = coords.z;
         const x = coords.x;
@@ -115,10 +176,8 @@ export const Maps: React.FC = () => {
         const tileKey = `${z}/${x}/${y}`;
         const url = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 
-        // Attempt to load from IndexedDB first
         dbService.getMapTile(tileKey).then((cachedBlob) => {
           if (cachedBlob) {
-            // Found cached offline tile!
             const objectUrl = URL.createObjectURL(cachedBlob);
             tile.src = objectUrl;
             tile.onload = () => {
@@ -126,16 +185,14 @@ export const Maps: React.FC = () => {
               done(null, tile);
             };
           } else {
-            // Fetch online and cache it
             if (navigator.onLine) {
               fetch(url)
                 .then(res => res.blob())
                 .then(blob => {
-                  // Save tile to database offline store
                   dbService.saveMapTile(tileKey, blob).then(() => {
                     dbService.getMapTileCount().then(c => setTileCount(c));
                   });
-                  
+
                   const objectUrl = URL.createObjectURL(blob);
                   tile.src = objectUrl;
                   tile.onload = () => {
@@ -144,7 +201,6 @@ export const Maps: React.FC = () => {
                   };
                 })
                 .catch(err => {
-                  // Offline fallback placeholder
                   tile.src = 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256"><rect width="256" height="256" fill="%230F172A"/><text x="50%" y="50%" fill="%23334155" font-family="sans-serif" font-size="12" text-anchor="middle" dominant-baseline="middle">Tile Offline</text></svg>';
                   done(err, tile);
                 });
@@ -162,14 +218,14 @@ export const Maps: React.FC = () => {
     const customTileLayer = new (OfflineTileLayer as any)();
     customTileLayer.addTo(map);
 
-    // Map Click Listener to drop marker for saving places
+    // Map click to add custom bookmark
     map.on('click', (e: L.LeafletMouseEvent) => {
       const { lat, lng } = e.latlng;
       setCurrentCoords({ lat, lng });
       setShowAddForm(true);
     });
 
-    loadPlaces();
+    seedCampusLocations();
 
     return () => {
       if (mapRef.current) {
@@ -186,32 +242,196 @@ export const Maps: React.FC = () => {
     if (latStr && lngStr && mapRef.current) {
       const lat = parseFloat(latStr);
       const lng = parseFloat(lngStr);
-      mapRef.current.setView([lat, lng], 14);
+      mapRef.current.setView([lat, lng], 16);
       setCurrentCoords({ lat, lng });
     }
   }, [searchParams]);
 
-  // Refresh Markers on Map
+  // ---------------------------------------------------------------------------
+  // Refresh Campus Markers on Map
+  // ---------------------------------------------------------------------------
   useEffect(() => {
     if (!mapRef.current || !markersGroupRef.current) return;
-    
-    // Clear old markers
     markersGroupRef.current.clearLayers();
 
-    savedPlaces.forEach((place) => {
-      const marker = L.marker([place.lat, place.lng], { icon: DefaultIcon })
-        .bindPopup(`
-          <div class="text-slate-900 p-1 font-sans">
-            <h4 class="font-bold text-xs">${place.name}</h4>
-            <span class="text-[9px] bg-slate-200 text-slate-700 px-1.5 py-0.5 rounded-full">${place.category}</span>
-            <p class="text-[10px] mt-1 text-slate-600">${place.notes}</p>
-          </div>
-        `);
-      markersGroupRef.current?.addLayer(marker);
-    });
-  }, [savedPlaces]);
+    const locations = lostMode ? CAMPUS_LOCATIONS : CAMPUS_LOCATIONS;
 
-  // Handle Add Place
+    locations.forEach((loc) => {
+      const marker = createCampusMarker(loc, lostMode);
+      marker.bindPopup(buildPopupHtml(loc), {
+        className: 'campus-popup',
+        maxWidth: 260
+      });
+
+      // Add emoji label
+      const labelIcon = L.divIcon({
+        html: `<div class="campus-marker-label">${loc.icon}</div>`,
+        className: 'campus-marker-icon',
+        iconSize: [24, 24],
+        iconAnchor: [12, 12]
+      });
+
+      const labelMarker = L.marker([loc.lat, loc.lng], { icon: labelIcon });
+      labelMarker.bindPopup(buildPopupHtml(loc), {
+        className: 'campus-popup',
+        maxWidth: 260
+      });
+
+      markersGroupRef.current?.addLayer(marker);
+      markersGroupRef.current?.addLayer(labelMarker);
+    });
+  }, [savedPlaces, lostMode]);
+
+  // ---------------------------------------------------------------------------
+  // Search
+  // ---------------------------------------------------------------------------
+  useEffect(() => {
+    if (searchQuery.trim()) {
+      const results = searchCampusLocations(searchQuery);
+      setSearchResults(results);
+    } else {
+      setSearchResults([]);
+    }
+  }, [searchQuery]);
+
+  const handleSearchSelect = (loc: CampusLocation) => {
+    if (mapRef.current) {
+      mapRef.current.setView([loc.lat, loc.lng], 17);
+    }
+    setSelectedLocation(loc);
+    setShowSearch(false);
+    setSearchQuery('');
+  };
+
+  // ---------------------------------------------------------------------------
+  // Fly to Location
+  // ---------------------------------------------------------------------------
+  const flyToLocation = (loc: CampusLocation) => {
+    if (mapRef.current) {
+      mapRef.current.setView([loc.lat, loc.lng], 17);
+    }
+    setSelectedLocation(loc);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Route Display
+  // ---------------------------------------------------------------------------
+  const showRoute = (route: CampusRoute) => {
+    if (!mapRef.current || !routeLayerRef.current) return;
+
+    routeLayerRef.current.clearLayers();
+    setActiveRoute(route);
+
+    const points: L.LatLngExpression[] = route.waypoints.map(wp => [wp[0], wp[1]]);
+
+    // Animated route polyline
+    const polyline = L.polyline(points, {
+      color: '#3B82F6',
+      weight: 4,
+      dashArray: '8, 12',
+      opacity: 0.9,
+      lineCap: 'round',
+      lineJoin: 'round'
+    });
+
+    routeLayerRef.current.addLayer(polyline);
+
+    // Start marker
+    const startIcon = L.divIcon({
+      html: '<div class="route-endpoint route-start">A</div>',
+      className: 'route-marker-icon',
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
+    });
+    const startMarker = L.marker(points[0], { icon: startIcon });
+    routeLayerRef.current.addLayer(startMarker);
+
+    // End marker
+    const endIcon = L.divIcon({
+      html: '<div class="route-endpoint route-end">B</div>',
+      className: 'route-marker-icon',
+      iconSize: [28, 28],
+      iconAnchor: [14, 14]
+    });
+    const endMarker = L.marker(points[points.length - 1], { icon: endIcon });
+    routeLayerRef.current.addLayer(endMarker);
+
+    mapRef.current.fitBounds(polyline.getBounds(), { padding: [40, 40] });
+  };
+
+  const clearRoute = () => {
+    if (routeLayerRef.current) {
+      routeLayerRef.current.clearLayers();
+    }
+    setActiveRoute(null);
+  };
+
+  // ---------------------------------------------------------------------------
+  // New Student Guided Tour
+  // ---------------------------------------------------------------------------
+  const startGuidedTour = () => {
+    setTourActive(true);
+    setTourStep(0);
+    const stop = GUIDED_TOUR_STOPS[0];
+    const loc = CAMPUS_LOCATIONS.find(l => l.id === stop.locationId);
+    if (loc && mapRef.current) {
+      mapRef.current.setView([loc.lat, loc.lng], 17);
+    }
+  };
+
+  const nextTourStop = () => {
+    if (tourStep < GUIDED_TOUR_STOPS.length - 1) {
+      const next = tourStep + 1;
+      setTourStep(next);
+      const stop = GUIDED_TOUR_STOPS[next];
+      const loc = CAMPUS_LOCATIONS.find(l => l.id === stop.locationId);
+      if (loc && mapRef.current) {
+        mapRef.current.setView([loc.lat, loc.lng], 17);
+      }
+    } else {
+      setTourActive(false);
+      setTourStep(0);
+    }
+  };
+
+  const prevTourStop = () => {
+    if (tourStep > 0) {
+      const prev = tourStep - 1;
+      setTourStep(prev);
+      const stop = GUIDED_TOUR_STOPS[prev];
+      const loc = CAMPUS_LOCATIONS.find(l => l.id === stop.locationId);
+      if (loc && mapRef.current) {
+        mapRef.current.setView([loc.lat, loc.lng], 17);
+      }
+    }
+  };
+
+  // ---------------------------------------------------------------------------
+  // I Am Lost Mode
+  // ---------------------------------------------------------------------------
+  const activateLostMode = () => {
+    setLostMode(true);
+    const center = mapRef.current?.getCenter();
+    const nearest = findNearestLocation(
+      center?.lat || CAMPUS_CENTER[0],
+      center?.lng || CAMPUS_CENTER[1]
+    );
+    setNearestLocation(nearest);
+
+    if (mapRef.current) {
+      // Zoom out to show entire campus
+      mapRef.current.setView(CAMPUS_CENTER, 15);
+    }
+  };
+
+  const deactivateLostMode = () => {
+    setLostMode(false);
+    setNearestLocation(null);
+  };
+
+  // ---------------------------------------------------------------------------
+  // Add Custom Place
+  // ---------------------------------------------------------------------------
   const handleAddPlace = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!placeName.trim()) return;
@@ -231,73 +451,29 @@ export const Maps: React.FC = () => {
     setPlaceName('');
     setPlaceNotes('');
     setShowAddForm(false);
-    loadPlaces();
+    const places = await dbService.getPlaces();
+    setSavedPlaces(places);
   };
 
-  // Handle Delete Place
-  const handleDeletePlace = async (id: string) => {
-    await dbService.deletePlace(id);
-    loadPlaces();
-  };
-
-  // Fly to Saved Place
-  const handleFlyTo = (place: PlaceRecord) => {
-    if (mapRef.current) {
-      mapRef.current.setView([place.lat, place.lng], 14);
-      setCurrentCoords({ lat: place.lat, lng: place.lng });
-    }
-  };
-
-  // Trigger Mock Route Directions
-  const handleShowDirections = () => {
-    if (!mapRef.current || savedPlaces.length < 2) return;
-    
-    // Clear old polyline
-    if (routePolyline) {
-      routePolyline.remove();
-    }
-
-    // Connect CDG Airport and Hotel de Ville (Demo route)
-    const cdg = savedPlaces.find(p => p.name.includes('Charles de Gaulle'));
-    const hotel = savedPlaces.find(p => p.name.includes('Hotel de Ville'));
-
-    if (cdg && hotel) {
-      const points: L.LatLngExpression[] = [
-        [cdg.lat, cdg.lng],
-        [48.9500, 2.4500], // waypoint 1
-        [48.9000, 2.4000], // waypoint 2
-        [hotel.lat, hotel.lng]
-      ];
-
-      const poly = L.polyline(points, { color: '#2563EB', weight: 4, dashArray: '5, 10' }).addTo(mapRef.current);
-      setRoutePolyline(poly);
-      mapRef.current.fitBounds(poly.getBounds());
-      setDirectionsActive(true);
-    }
-  };
-
-  const handleClearDirections = () => {
-    if (routePolyline) {
-      routePolyline.remove();
-      setRoutePolyline(null);
-    }
-    setDirectionsActive(false);
-  };
-
-  // MAP VIEWPORT TILE DOWNLOAD MANAGER (Staff-level feature)
-  const downloadViewportTiles = async () => {
+  // ---------------------------------------------------------------------------
+  // Tile Download Manager
+  // ---------------------------------------------------------------------------
+  const downloadCampusTiles = async () => {
     if (!mapRef.current || downloading) return;
     setDownloading(true);
     setDownloadProgress(0);
 
-    const bounds = mapRef.current.getBounds();
-    const minZoom = 11;
-    const maxZoom = 13; // Restrict zoom levels for demonstration size limits
+    // Download tiles around COOU Uli campus area
+    const campusBounds = L.latLngBounds(
+      [5.785, 6.825], // SW corner
+      [5.800, 6.845]  // NE corner
+    );
 
-    // Calculate coordinate limits
+    const minZoom = 13;
+    const maxZoom = 17;
+
     const tilesToDownload: { z: number, x: number, y: number }[] = [];
 
-    // Helper functions for tile calculations
     const latLngToTile = (lat: number, lng: number, zoom: number) => {
       const radLat = lat * Math.PI / 180;
       const n = Math.pow(2, zoom);
@@ -307,13 +483,13 @@ export const Maps: React.FC = () => {
     };
 
     for (let z = minZoom; z <= maxZoom; z++) {
-      const northWest = latLngToTile(bounds.getNorth(), bounds.getWest(), z);
-      const southEast = latLngToTile(bounds.getSouth(), bounds.getEast(), z);
+      const nw = latLngToTile(campusBounds.getNorth(), campusBounds.getWest(), z);
+      const se = latLngToTile(campusBounds.getSouth(), campusBounds.getEast(), z);
 
-      const minX = Math.min(northWest.x, southEast.x);
-      const maxX = Math.max(northWest.x, southEast.x);
-      const minY = Math.min(northWest.y, southEast.y);
-      const maxY = Math.max(northWest.y, southEast.y);
+      const minX = Math.min(nw.x, se.x);
+      const maxX = Math.max(nw.x, se.x);
+      const minY = Math.min(nw.y, se.y);
+      const maxY = Math.max(nw.y, se.y);
 
       for (let x = minX; x <= maxX; x++) {
         for (let y = minY; y <= maxY; y++) {
@@ -322,11 +498,9 @@ export const Maps: React.FC = () => {
       }
     }
 
-    // Limit download count to prevent browser freezing
-    const totalTiles = Math.min(tilesToDownload.length, 120);
+    const totalTiles = Math.min(tilesToDownload.length, 500);
     setDownloadTotal(totalTiles);
-    
-    // Download and Cache Sequentially
+
     let downloadedCount = 0;
     for (let i = 0; i < totalTiles; i++) {
       const { z, x, y } = tilesToDownload[i];
@@ -334,7 +508,6 @@ export const Maps: React.FC = () => {
       const url = `https://tile.openstreetmap.org/${z}/${x}/${y}.png`;
 
       try {
-        // Only fetch if not already cached
         const cached = await dbService.getMapTile(tileKey);
         if (!cached) {
           const res = await fetch(url);
@@ -347,9 +520,7 @@ export const Maps: React.FC = () => {
 
       downloadedCount++;
       setDownloadProgress(downloadedCount);
-      
-      // Yield to prevent thread block
-      await new Promise(resolve => setTimeout(resolve, 50));
+      await new Promise(resolve => setTimeout(resolve, 40));
     }
 
     setDownloading(false);
@@ -358,44 +529,62 @@ export const Maps: React.FC = () => {
   };
 
   const handleClearMapCache = async () => {
-    if (window.confirm("Are you sure you want to clear the downloaded offline maps cache?")) {
+    if (window.confirm("Clear all downloaded offline map tiles?")) {
       await dbService.clearMapTiles();
       const updatedCount = await dbService.getMapTileCount();
       setTileCount(updatedCount);
     }
   };
 
+  // Get current tour stop data
+  const currentTourStop = tourActive ? GUIDED_TOUR_STOPS[tourStep] : null;
+  const currentTourLocation = currentTourStop
+    ? CAMPUS_LOCATIONS.find(l => l.id === currentTourStop.locationId)
+    : null;
+
   return (
-    <div className="space-y-4">
-      {/* Map Header details */}
-      <div className="rounded-2xl p-3.5 glass-panel flex flex-col xs:flex-row xs:items-center justify-between gap-3 text-xs">
-        <div>
-          <span className="font-bold text-slate-200 block">Offline Explorer Maps</span>
-          <p className="text-[10px] text-slate-500 mt-0.5">
-            Offline cache: <span className="font-mono text-sky-400 font-bold">{tileCount} tiles saved</span>
-          </p>
+    <div className="space-y-4 pb-2">
+      {/* ================================================================== */}
+      {/* CAMPUS HEADER */}
+      {/* ================================================================== */}
+      <div className="rounded-2xl p-4 glass-panel glow-secondary space-y-3">
+        <div className="flex items-start justify-between">
+          <div>
+            <div className="flex items-center gap-2 mb-1">
+              <GraduationCap className="w-5 h-5 text-blue-400" />
+              <span className="font-extrabold text-sm text-slate-200">COOU Uli Campus Navigator</span>
+            </div>
+            <p className="text-[10px] text-slate-500 leading-relaxed max-w-[240px]">
+              Navigate Chukwuemeka Odumegwu Ojukwu University completely offline
+            </p>
+          </div>
+          <div className="text-right space-y-1">
+            <span className="text-[10px] text-slate-500 block">Offline cache</span>
+            <span className="font-mono text-sky-400 font-bold text-xs">{tileCount} tiles</span>
+          </div>
         </div>
+
         <div className="flex gap-2">
           <button
-            onClick={downloadViewportTiles}
+            onClick={downloadCampusTiles}
             disabled={downloading}
-            className="flex-1 py-1.5 px-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold rounded-lg flex items-center justify-center gap-1 cursor-pointer"
+            className="flex-1 py-2 px-3 bg-blue-600 hover:bg-blue-500 disabled:bg-slate-800 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
           >
             {downloading ? (
               <>
                 <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                <span>Saving...</span>
+                <span>Downloading...</span>
               </>
             ) : (
               <>
                 <Download className="w-3.5 h-3.5" />
-                <span>Save Viewport</span>
+                <span>Download Campus Map</span>
               </>
             )}
           </button>
           <button
             onClick={handleClearMapCache}
-            className="py-1.5 px-2 bg-slate-900 border border-slate-800 hover:text-red-400 rounded-lg text-slate-500 cursor-pointer"
+            className="py-2 px-2.5 bg-slate-900 border border-slate-800 hover:text-red-400 rounded-xl text-slate-500 cursor-pointer"
             title="Clear cache"
           >
             <Trash2 className="w-3.5 h-3.5" />
@@ -403,47 +592,409 @@ export const Maps: React.FC = () => {
         </div>
       </div>
 
-      {/* Map Downloader Progress meter */}
+      {/* Download Progress */}
       {downloading && (
         <div className="p-3 bg-blue-600/10 border border-blue-500/20 rounded-xl space-y-1.5">
           <div className="flex justify-between text-[10px] font-bold text-blue-400">
-            <span>Downloading map tiles for offline use...</span>
+            <span>Downloading campus map tiles...</span>
             <span>{downloadProgress} / {downloadTotal} ({Math.round(downloadProgress / downloadTotal * 100)}%)</span>
           </div>
           <div className="h-1.5 bg-slate-900 rounded-full overflow-hidden">
-            <div 
-              className="h-full bg-blue-500 transition-all duration-300"
+            <div
+              className="h-full bg-gradient-to-r from-blue-500 to-emerald-500 transition-all duration-300 rounded-full"
               style={{ width: `${(downloadProgress / downloadTotal) * 100}%` }}
             ></div>
           </div>
         </div>
       )}
 
-      {/* Interactive Map View */}
-      <div className="relative rounded-3xl overflow-hidden border border-slate-850 h-[320px] bg-slate-950 glow-secondary">
+      {/* ================================================================== */}
+      {/* DEMO STORY BANNER */}
+      {/* ================================================================== */}
+      {!tourActive && !lostMode && (
+        <div className="rounded-2xl p-4 bg-gradient-to-r from-blue-950/40 to-emerald-950/30 border border-blue-500/15 space-y-3">
+          <div className="flex items-start gap-3">
+            <div className="p-2.5 bg-blue-500/10 border border-blue-500/20 rounded-xl flex-shrink-0">
+              <Sparkles className="w-5 h-5 text-blue-400" />
+            </div>
+            <div className="space-y-1">
+              <h3 className="font-extrabold text-sm text-slate-200">First Day at COOU Uli</h3>
+              <p className="text-[10px] text-slate-400 leading-relaxed">
+                Two newly admitted students arrive at COOU Uli for the first time. Internet is poor.
+                PocketWorld guides them from Onitsha to campus and helps them find everything — offline.
+              </p>
+            </div>
+          </div>
+          <button
+            onClick={startGuidedTour}
+            className="w-full py-2.5 bg-gradient-to-r from-blue-600 to-emerald-600 hover:from-blue-500 hover:to-emerald-500 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-lg shadow-blue-500/20"
+          >
+            <Footprints className="w-4 h-4" />
+            Guide Me Around Campus
+          </button>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* OFFLINE SEARCH BAR */}
+      {/* ================================================================== */}
+      <div className="relative">
+        <div className="flex gap-2">
+          <div className="flex-1 relative">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-slate-500" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => { setSearchQuery(e.target.value); setShowSearch(true); }}
+              onFocus={() => setShowSearch(true)}
+              placeholder="Search campus locations..."
+              className="w-full bg-slate-900 border border-slate-800 rounded-xl pl-9 pr-3 py-2.5 text-xs text-slate-200 focus:outline-none focus:border-blue-500 placeholder:text-slate-600"
+            />
+            {searchQuery && (
+              <button
+                onClick={() => { setSearchQuery(''); setShowSearch(false); }}
+                className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-500 hover:text-slate-300 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Search Results Dropdown */}
+        {showSearch && searchQuery.trim() && searchResults.length > 0 && (
+          <div className="absolute top-full left-0 right-0 mt-1 bg-slate-900 border border-slate-800 rounded-xl overflow-hidden z-20 shadow-2xl max-h-[200px] overflow-y-auto">
+            {searchResults.map((loc) => (
+              <button
+                key={loc.id}
+                onClick={() => handleSearchSelect(loc)}
+                className="w-full flex items-center gap-2.5 px-3 py-2.5 hover:bg-slate-800 text-left cursor-pointer border-b border-slate-800/50 last:border-b-0"
+              >
+                <span className="text-base flex-shrink-0">{loc.icon}</span>
+                <div>
+                  <p className="text-xs font-bold text-slate-200">{loc.name}</p>
+                  <p className="text-[10px] text-slate-500">{loc.category} • {loc.openingHours}</p>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+
+        {showSearch && searchQuery.trim() && searchResults.length === 0 && (
+          <div className="absolute top-full left-0 right-0 mt-1 bg-slate-900 border border-slate-800 rounded-xl p-4 z-20 text-center">
+            <p className="text-xs text-slate-500">No locations found for "{searchQuery}"</p>
+          </div>
+        )}
+      </div>
+
+      {/* ================================================================== */}
+      {/* MAP VIEW */}
+      {/* ================================================================== */}
+      <div className={`relative rounded-3xl overflow-hidden border h-[340px] bg-slate-950 ${lostMode ? 'border-red-500/50 glow-danger' : 'border-slate-800 glow-secondary'}`}>
         <div ref={mapContainerRef} className="w-full h-full z-10" />
 
-        {/* Map Guidelines Info Button */}
+        {/* Map guide overlay */}
         <div className="absolute bottom-3 left-3 z-20 p-2 bg-slate-900/90 border border-slate-800 rounded-lg text-[10px] text-slate-400 flex items-center gap-1 pointer-events-none">
           <Info className="w-3 h-3 text-sky-400" />
-          <span>Tap anywhere on the map to add a bookmark.</span>
+          <span>Tap map to add bookmark</span>
+        </div>
+
+        {/* Category legend */}
+        <div className="absolute top-3 right-3 z-20 p-2 bg-slate-900/90 border border-slate-800 rounded-lg space-y-1">
+          {Object.entries(CATEGORY_COLORS).map(([cat, color]) => (
+            <div key={cat} className="flex items-center gap-1.5 text-[8px] text-slate-400">
+              <span className="w-2 h-2 rounded-full" style={{ backgroundColor: color }}></span>
+              <span>{cat}</span>
+            </div>
+          ))}
         </div>
       </div>
 
-      {/* Add Place Popover Form */}
+      {/* ================================================================== */}
+      {/* I AM LOST BUTTON / MODE */}
+      {/* ================================================================== */}
+      {!lostMode ? (
+        <button
+          onClick={activateLostMode}
+          className="w-full py-3 bg-red-600/10 hover:bg-red-600/20 border-2 border-dashed border-red-500/30 hover:border-red-500/50 text-red-400 font-bold text-xs rounded-2xl flex items-center justify-center gap-2 cursor-pointer transition-all"
+        >
+          <AlertTriangle className="w-4 h-4 animate-pulse" />
+          I Am Lost — Help Me Navigate
+        </button>
+      ) : (
+        <div className="rounded-2xl p-4 bg-red-950/30 border border-red-500/30 glow-danger space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-5 h-5 text-red-500 animate-pulse" />
+              <span className="font-extrabold text-sm text-red-400">LOST MODE ACTIVE</span>
+            </div>
+            <button
+              onClick={deactivateLostMode}
+              className="px-3 py-1 bg-red-500/20 border border-red-500/30 rounded-lg text-[10px] font-bold text-red-400 cursor-pointer"
+            >
+              Exit
+            </button>
+          </div>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed">
+            All campus landmarks are highlighted on the map with enlarged markers. Here's your nearest location:
+          </p>
+
+          {nearestLocation && (
+            <div className="p-3 bg-slate-900/60 border border-red-500/20 rounded-xl space-y-2">
+              <div className="flex items-center gap-2">
+                <span className="text-xl">{nearestLocation.icon}</span>
+                <div>
+                  <h4 className="font-bold text-xs text-slate-200">{nearestLocation.name}</h4>
+                  <span className="text-[10px] text-red-400 font-bold">{nearestLocation.category}</span>
+                </div>
+              </div>
+              <p className="text-[10px] text-slate-400">{nearestLocation.description}</p>
+              <div className="space-y-1.5 pt-2 border-t border-slate-800">
+                <span className="text-[9px] font-bold text-slate-500 uppercase">How to get there:</span>
+                <ul className="space-y-1 text-[10px] text-slate-300">
+                  <li className="flex gap-1.5">
+                    <span className="text-red-400 font-bold">1.</span>
+                    Look for landmarks: {nearestLocation.landmarks.join(', ')}
+                  </li>
+                  <li className="flex gap-1.5">
+                    <span className="text-red-400 font-bold">2.</span>
+                    Ask any student or security guard for "{nearestLocation.name}"
+                  </li>
+                  <li className="flex gap-1.5">
+                    <span className="text-red-400 font-bold">3.</span>
+                    Okada riders know every campus building — they can take you there
+                  </li>
+                </ul>
+              </div>
+              <button
+                onClick={() => nearestLocation && flyToLocation(nearestLocation)}
+                className="w-full py-2 bg-red-600 hover:bg-red-500 text-white font-bold text-[11px] rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                Show on Map
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* ACTIVE ROUTE DISPLAY */}
+      {/* ================================================================== */}
+      {activeRoute && (
+        <div className="rounded-2xl p-4 bg-blue-950/20 border border-blue-500/20 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Navigation className="w-4 h-4 text-blue-400 campus-pulse" />
+              <span className="font-bold text-xs text-blue-400">Route Active</span>
+            </div>
+            <button
+              onClick={clearRoute}
+              className="px-3 py-1 bg-blue-500/20 border border-blue-500/30 rounded-lg text-[10px] font-bold text-blue-400 cursor-pointer"
+            >
+              Stop
+            </button>
+          </div>
+
+          <div>
+            <h4 className="font-bold text-sm text-slate-200">{activeRoute.name}</h4>
+            <p className="text-[10px] text-slate-400 mt-0.5">{activeRoute.description}</p>
+          </div>
+
+          <div className="flex gap-3 text-[10px]">
+            <span className="px-2 py-1 bg-slate-900 border border-slate-800 rounded-lg text-slate-300 font-bold">
+              📏 {activeRoute.distance}
+            </span>
+            <span className="px-2 py-1 bg-slate-900 border border-slate-800 rounded-lg text-slate-300 font-bold">
+              🕐 {activeRoute.duration}
+            </span>
+          </div>
+
+          {/* Step-by-step directions */}
+          <div className="space-y-1.5 pt-2 border-t border-slate-800">
+            <span className="text-[9px] font-bold text-slate-500 uppercase tracking-wider">Turn-by-turn Directions</span>
+            <ul className="space-y-1.5">
+              {activeRoute.directions.map((dir, idx) => (
+                <li key={idx} className="flex gap-2 items-start text-[11px] text-slate-300">
+                  <span className="w-5 h-5 rounded-full bg-blue-500/10 border border-blue-500/20 text-blue-400 text-[10px] font-extrabold flex items-center justify-center flex-shrink-0 mt-0.5">
+                    {idx + 1}
+                  </span>
+                  <span className="leading-relaxed">{dir}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* SAVED ROUTES */}
+      {/* ================================================================== */}
+      <div className="space-y-2">
+        <button
+          onClick={() => setShowRoutes(!showRoutes)}
+          className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl glass-card cursor-pointer"
+        >
+          <div className="flex items-center gap-2">
+            <Route className="w-4 h-4 text-blue-400" />
+            <span className="font-bold text-xs text-slate-200">Saved Routes</span>
+            <span className="text-[10px] text-slate-500">({CAMPUS_ROUTES.length})</span>
+          </div>
+          {showRoutes ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+        </button>
+
+        {showRoutes && (
+          <div className="space-y-2">
+            {CAMPUS_ROUTES.map((route) => (
+              <button
+                key={route.id}
+                onClick={() => showRoute(route)}
+                className={`w-full p-3.5 rounded-2xl glass-card text-left cursor-pointer transition-all ${activeRoute?.id === route.id ? 'border-blue-500/30 bg-blue-950/20' : 'hover:border-slate-700'}`}
+              >
+                <div className="flex items-center justify-between mb-1.5">
+                  <h4 className="font-bold text-xs text-slate-200">{route.name}</h4>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-500" />
+                </div>
+                <p className="text-[10px] text-slate-400 line-clamp-1 mb-2">{route.description}</p>
+                <div className="flex gap-2 text-[9px]">
+                  <span className="px-1.5 py-0.5 bg-slate-900/60 border border-slate-800 rounded text-slate-400 font-bold">
+                    {route.distance}
+                  </span>
+                  <span className="px-1.5 py-0.5 bg-slate-900/60 border border-slate-800 rounded text-slate-400 font-bold">
+                    {route.duration}
+                  </span>
+                </div>
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* ================================================================== */}
+      {/* CAMPUS LOCATIONS */}
+      {/* ================================================================== */}
+      <div className="space-y-2">
+        <button
+          onClick={() => setShowLocations(!showLocations)}
+          className="w-full flex items-center justify-between px-3 py-2.5 rounded-xl glass-card cursor-pointer"
+        >
+          <div className="flex items-center gap-2">
+            <MapPin className="w-4 h-4 text-emerald-400" />
+            <span className="font-bold text-xs text-slate-200">Campus Locations</span>
+            <span className="text-[10px] text-slate-500">({CAMPUS_LOCATIONS.length})</span>
+          </div>
+          {showLocations ? <ChevronUp className="w-4 h-4 text-slate-500" /> : <ChevronDown className="w-4 h-4 text-slate-500" />}
+        </button>
+
+        {showLocations && (
+          <div className="space-y-2">
+            {CAMPUS_LOCATIONS.map((loc) => {
+              const color = CATEGORY_COLORS[loc.category];
+              return (
+                <div
+                  key={loc.id}
+                  onClick={() => flyToLocation(loc)}
+                  className="p-3.5 rounded-2xl glass-card cursor-pointer hover:border-slate-700 transition-all"
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="text-2xl flex-shrink-0">{loc.icon}</span>
+                    <div className="flex-1 space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <h4 className="font-bold text-xs text-slate-200">{loc.name}</h4>
+                        <span
+                          className="text-[8px] font-bold px-1.5 py-0.5 rounded-full"
+                          style={{ backgroundColor: `${color}20`, color }}
+                        >
+                          {loc.category}
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 leading-relaxed line-clamp-2">{loc.description}</p>
+                      <div className="flex items-center gap-1.5 text-[9px] text-slate-500">
+                        <Clock className="w-3 h-3" />
+                        <span>{loc.openingHours}</span>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* ================================================================== */}
+      {/* SELECTED LOCATION DETAIL CARD */}
+      {/* ================================================================== */}
+      {selectedLocation && (
+        <div className="rounded-2xl p-4 glass-panel border-blue-500/20 space-y-3">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-2xl">{selectedLocation.icon}</span>
+              <div>
+                <h4 className="font-bold text-sm text-slate-200">{selectedLocation.name}</h4>
+                <span className="text-[10px] font-bold" style={{ color: CATEGORY_COLORS[selectedLocation.category] }}>
+                  {selectedLocation.category}
+                </span>
+              </div>
+            </div>
+            <button
+              onClick={() => setSelectedLocation(null)}
+              className="p-1.5 hover:bg-slate-900 rounded-lg text-slate-500 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          <p className="text-[11px] text-slate-400 leading-relaxed">{selectedLocation.description}</p>
+
+          <div className="grid grid-cols-2 gap-2 text-[10px]">
+            <div className="p-2.5 bg-slate-900/40 border border-slate-800 rounded-xl">
+              <span className="text-[8px] font-bold text-slate-500 uppercase block mb-0.5">Opening Hours</span>
+              <span className="text-slate-300 font-medium">{selectedLocation.openingHours}</span>
+            </div>
+            <div className="p-2.5 bg-slate-900/40 border border-slate-800 rounded-xl">
+              <span className="text-[8px] font-bold text-slate-500 uppercase block mb-0.5">Coordinates</span>
+              <span className="text-slate-300 font-mono text-[9px]">{selectedLocation.lat.toFixed(4)}, {selectedLocation.lng.toFixed(4)}</span>
+            </div>
+          </div>
+
+          {selectedLocation.notes && (
+            <div className="p-2.5 bg-blue-500/5 border border-blue-500/10 rounded-xl">
+              <span className="text-[8px] font-bold text-blue-400 uppercase block mb-0.5">Tips</span>
+              <p className="text-[10px] text-slate-300 leading-relaxed">{selectedLocation.notes}</p>
+            </div>
+          )}
+
+          {selectedLocation.landmarks.length > 0 && (
+            <div className="flex gap-1.5 flex-wrap">
+              <span className="text-[8px] font-bold text-slate-500 uppercase w-full">Nearby Landmarks:</span>
+              {selectedLocation.landmarks.map((lm, i) => (
+                <span key={i} className="text-[9px] bg-slate-900 border border-slate-800 px-2 py-0.5 rounded-full text-slate-400 font-medium">
+                  {lm}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* ================================================================== */}
+      {/* ADD PLACE FORM */}
+      {/* ================================================================== */}
       {showAddForm && (
         <form onSubmit={handleAddPlace} className="rounded-2xl p-4 glass-panel border-blue-500/20 space-y-3">
-          <div className="flex justify-between items-center pb-2 border-b border-slate-850">
-            <span className="font-bold text-xs text-slate-200">Save Selected Coordinate</span>
+          <div className="flex justify-between items-center pb-2 border-b border-slate-800">
+            <span className="font-bold text-xs text-slate-200">Save Custom Location</span>
             <button
               type="button"
               onClick={() => setShowAddForm(false)}
-              className="text-[10px] text-slate-500 hover:text-slate-300 font-bold"
+              className="text-[10px] text-slate-500 hover:text-slate-300 font-bold cursor-pointer"
             >
               Cancel
             </button>
           </div>
-          
+
           <div className="grid grid-cols-2 gap-3 text-xs">
             <div className="space-y-1">
               <label className="text-[9px] text-slate-500 font-bold uppercase">Name</label>
@@ -451,7 +1002,7 @@ export const Maps: React.FC = () => {
                 type="text"
                 value={placeName}
                 onChange={(e) => setPlaceName(e.target.value)}
-                placeholder="e.g. My Hotel"
+                placeholder="e.g. My Lecture Room"
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none focus:border-blue-500"
                 required
               />
@@ -463,11 +1014,12 @@ export const Maps: React.FC = () => {
                 onChange={(e) => setPlaceCategory(e.target.value)}
                 className="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none cursor-pointer"
               >
+                <option value="Academic">Academic</option>
+                <option value="Administration">Administration</option>
+                <option value="Services">Services</option>
+                <option value="Social">Social</option>
                 <option value="Transit">Transit</option>
-                <option value="Hotel">Hotel</option>
-                <option value="Dining">Dining</option>
-                <option value="Sightseeing">Sightseeing</option>
-                <option value="Medical">Medical</option>
+                <option value="Security">Security</option>
               </select>
             </div>
           </div>
@@ -476,96 +1028,100 @@ export const Maps: React.FC = () => {
             <textarea
               value={placeNotes}
               onChange={(e) => setPlaceNotes(e.target.value)}
-              placeholder="Directions, Wi-Fi password or emergency note..."
+              placeholder="Any helpful notes about this location..."
               className="w-full bg-slate-900 border border-slate-800 rounded-lg p-2 text-slate-200 focus:outline-none min-h-[50px] resize-none"
             ></textarea>
+          </div>
+          <div className="text-[10px] text-slate-500 font-mono">
+            📍 {currentCoords.lat.toFixed(4)}, {currentCoords.lng.toFixed(4)}
           </div>
           <button
             type="submit"
             className="w-full py-2 bg-blue-600 hover:bg-blue-500 text-white font-bold text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow"
           >
             <Plus className="w-3.5 h-3.5" />
-            Add Bookmark
+            Add Location
           </button>
         </form>
       )}
 
-      {/* Directions panel */}
-      {directionsActive ? (
-        <div className="p-3.5 bg-blue-600/10 border border-blue-500/20 rounded-2xl flex items-center justify-between text-xs text-blue-400">
-          <div className="flex items-center gap-2">
-            <Navigation className="w-4.5 h-4.5 animate-pulse" />
-            <div>
-              <span className="font-bold block">Offline Route Active</span>
-              <p className="text-[10px] text-slate-400">Directions from CDG Airport to Hotel de Ville (Transit Route)</p>
+      {/* ================================================================== */}
+      {/* GUIDED TOUR OVERLAY (New Student Mode) */}
+      {/* ================================================================== */}
+      {tourActive && currentTourStop && currentTourLocation && (
+        <div className="fixed bottom-20 left-3 right-3 z-50 md:max-w-md md:mx-auto rounded-3xl p-5 border border-emerald-500/30 glass-panel glow-accent text-xs shadow-2xl space-y-3.5">
+          {/* Header */}
+          <div className="flex justify-between items-center border-b border-slate-800 pb-2.5">
+            <div className="flex items-center gap-2">
+              <Footprints className="w-4 h-4 text-emerald-400 campus-pulse" />
+              <span className="font-extrabold text-[11px] text-emerald-400 uppercase tracking-wider">Campus Tour</span>
+            </div>
+            <button
+              onClick={() => setTourActive(false)}
+              className="p-1 hover:bg-slate-900 rounded-lg text-slate-500 hover:text-slate-300 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {/* Content */}
+          <div className="flex gap-3 items-start">
+            <span className="text-3xl flex-shrink-0">{currentTourLocation.icon}</span>
+            <div className="space-y-1.5">
+              <h4 className="font-extrabold text-slate-200 text-sm">{currentTourStop.title}</h4>
+              <p className="text-slate-400 text-[11px] leading-relaxed">{currentTourStop.narrative}</p>
+              <div className="p-2 bg-emerald-500/5 border border-emerald-500/10 rounded-lg">
+                <p className="text-[10px] text-emerald-400 font-bold">
+                  💡 Tip: {currentTourStop.tip}
+                </p>
+              </div>
             </div>
           </div>
-          <button
-            onClick={handleClearDirections}
-            className="px-2.5 py-1 bg-blue-500/20 hover:bg-blue-500/30 text-[10px] font-bold rounded-lg border border-blue-500/30 cursor-pointer"
-          >
-            Stop
-          </button>
+
+          {/* Progress & Nav */}
+          <div className="flex justify-between items-center pt-2.5 border-t border-slate-800">
+            <div className="flex items-center gap-2">
+              <span className="font-mono text-slate-500 font-bold text-[10px]">
+                Stop {tourStep + 1} of {GUIDED_TOUR_STOPS.length}
+              </span>
+              {/* Progress dots */}
+              <div className="flex gap-1">
+                {GUIDED_TOUR_STOPS.map((_, i) => (
+                  <span
+                    key={i}
+                    className={`w-1.5 h-1.5 rounded-full transition-all ${i === tourStep ? 'bg-emerald-400 scale-125' : i < tourStep ? 'bg-emerald-400/40' : 'bg-slate-700'}`}
+                  ></span>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex gap-2">
+              <button
+                onClick={prevTourStop}
+                disabled={tourStep === 0}
+                className="py-1.5 px-3 bg-slate-900 border border-slate-800 disabled:opacity-30 rounded-xl text-slate-300 font-bold flex items-center gap-1 cursor-pointer"
+              >
+                <ChevronLeft className="w-3 h-3" />
+                Prev
+              </button>
+              <button
+                onClick={nextTourStop}
+                className="py-1.5 px-3 bg-emerald-600 hover:bg-emerald-500 rounded-xl text-white font-bold flex items-center gap-1 cursor-pointer shadow"
+              >
+                {tourStep === GUIDED_TOUR_STOPS.length - 1 ? 'Finish' : 'Next'}
+                <ChevronRight className="w-3 h-3" />
+              </button>
+            </div>
+          </div>
         </div>
-      ) : (
-        savedPlaces.length >= 2 && (
-          <button
-            onClick={handleShowDirections}
-            className="w-full py-2 bg-slate-900 border border-slate-800 hover:bg-slate-850 hover:text-slate-200 text-slate-400 text-xs font-bold rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
-          >
-            <Navigation className="w-3.5 h-3.5" />
-            Generate Offline Route Directions (CDG → Hotel)
-          </button>
-        )
       )}
 
-      {/* Bookmarked Places List */}
-      <div className="space-y-2">
-        <div className="flex items-center gap-2 text-slate-300 font-bold px-1 text-sm">
-          <Bookmark className="w-4 h-4 text-sky-400" />
-          <h3>Travel Notebook & Bookmarks</h3>
-        </div>
-        {savedPlaces.length === 0 ? (
-          <p className="text-xs text-slate-500 text-center py-6 glass-card rounded-2xl">No bookmarks added yet.</p>
-        ) : (
-          <div className="space-y-2">
-            {savedPlaces.map((place) => (
-              <div 
-                key={place.id} 
-                className="p-3 rounded-2xl glass-card flex justify-between items-start gap-4 text-xs"
-              >
-                <div className="space-y-1 cursor-pointer flex-1" onClick={() => handleFlyTo(place)}>
-                  <div className="flex items-center gap-2">
-                    <MapPin className="w-3.5 h-3.5 text-sky-400" />
-                    <h4 className="font-bold text-slate-200">{place.name}</h4>
-                  </div>
-                  <div className="flex items-center gap-1.5 mt-1">
-                    <span className="text-[9px] bg-slate-900/60 border border-slate-800 text-slate-400 px-1.5 py-0.5 rounded-full font-bold">
-                      {place.category}
-                    </span>
-                    <span className="text-[9px] font-mono text-slate-500">
-                      {place.lat.toFixed(4)}, {place.lng.toFixed(4)}
-                    </span>
-                  </div>
-                  {place.notes && (
-                    <p className="text-[10px] text-slate-400 leading-relaxed bg-slate-900/20 border border-slate-900 p-2 rounded-xl mt-1.5 font-medium">
-                      {place.notes}
-                    </p>
-                  )}
-                </div>
-                <button
-                  onClick={() => handleDeletePlace(place.id!)}
-                  className="p-1.5 text-slate-600 hover:text-red-400 cursor-pointer"
-                  title="Remove bookmark"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
+      {/* ================================================================== */}
+      {/* AI TOUR GUIDE */}
+      {/* ================================================================== */}
+      <CampusAIGuide />
     </div>
   );
 };
+
 export default Maps;

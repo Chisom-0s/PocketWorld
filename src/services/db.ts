@@ -22,6 +22,10 @@ export interface PlaceRecord {
   lng: number;
   notes: string;
   category: string;
+  description?: string;
+  openingHours?: string;
+  icon?: string;
+  landmarks?: string[];
   isFavorite: boolean;
   timestamp: number;
 }

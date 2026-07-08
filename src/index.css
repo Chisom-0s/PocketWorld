@@ -155,3 +155,97 @@
 .leaflet-bar a:hover {
   background-color: rgba(37, 99, 235, 0.2) !important;
 }
+
+/* Campus Marker Animations */
+.campus-pulse {
+  animation: campusPulse 2s ease-in-out infinite;
+}
+
+@keyframes campusPulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.7; transform: scale(1.1); }
+}
+
+/* Campus marker emoji label */
+.campus-marker-icon {
+  background: transparent !important;
+  border: none !important;
+}
+
+.campus-marker-label {
+  font-size: 16px;
+  line-height: 1;
+  text-align: center;
+  filter: drop-shadow(0 2px 4px rgba(0, 0, 0, 0.5));
+  pointer-events: none;
+}
+
+/* Route start/end markers */
+.route-marker-icon {
+  background: transparent !important;
+  border: none !important;
+}
+
+.route-endpoint {
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 11px;
+  font-weight: 900;
+  color: white;
+  font-family: var(--font-display);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+}
+
+.route-start {
+  background: linear-gradient(135deg, #10B981, #059669);
+  border: 2px solid rgba(255, 255, 255, 0.3);
+}
+
+.route-end {
+  background: linear-gradient(135deg, #EF4444, #DC2626);
+  border: 2px solid rgba(255, 255, 255, 0.3);
+}
+
+/* Route animated dash march */
+@keyframes routeMarch {
+  to { stroke-dashoffset: -20; }
+}
+
+.leaflet-overlay-pane path {
+  animation: routeMarch 0.8s linear infinite;
+}
+
+/* Campus popup styles */
+.campus-popup .leaflet-popup-content-wrapper {
+  background: rgba(248, 250, 252, 0.98) !important;
+  color: #1E293B !important;
+  border-radius: 16px !important;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.3) !important;
+  border: 1px solid rgba(0, 0, 0, 0.05) !important;
+  padding: 4px !important;
+}
+
+.campus-popup .leaflet-popup-tip {
+  background: rgba(248, 250, 252, 0.98) !important;
+}
+
+.campus-popup .leaflet-popup-close-button {
+  color: #94A3B8 !important;
+  font-size: 18px !important;
+  top: 8px !important;
+  right: 10px !important;
+}
+
+/* I Am Lost glow pulse */
+@keyframes lostGlow {
+  0%, 100% { box-shadow: 0 0 20px -5px rgba(239, 68, 68, 0.3); }
+  50% { box-shadow: 0 0 40px -5px rgba(239, 68, 68, 0.5); }
+}
+
+.glow-danger {
+  animation: lostGlow 2s ease-in-out infinite;
+}
