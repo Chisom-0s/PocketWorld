@@ -96,9 +96,10 @@ export const Emergency: React.FC = () => {
           "Dial local general emergency numbers"
         ]);
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      setTranslation("Help! Medical / Police emergency.");
+      const isTimeout = e?.message?.includes('taking longer than expected');
+      setTranslation(isTimeout ? "Gemma is taking longer than expected." : "Help! Medical / Police emergency.");
       setPronunciation("N/A");
     } finally {
       setLoading(false);
@@ -130,9 +131,10 @@ export const Emergency: React.FC = () => {
           "Check pre-downloaded phrasebooks under the 'More' menu."
         ]);
       }
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
-      setTranslation("Emergency Help Needed!");
+      const isTimeout = err?.message?.includes('taking longer than expected');
+      setTranslation(isTimeout ? "Gemma is taking longer than expected." : "Emergency Help Needed!");
     } finally {
       setLoading(false);
     }

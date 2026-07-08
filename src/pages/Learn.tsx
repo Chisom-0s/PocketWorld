@@ -157,12 +157,14 @@ export const Learn: React.FC = () => {
           ]
         });
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      // Fallback if crash
+      const isTimeout = e?.message?.includes('taking longer than expected');
       setLesson({
-        title: "Lesson Load Error",
-        explanation: "Unable to parse lesson structure from server. Try another topic or verify server formatting.",
+        title: isTimeout ? "Gemma is taking longer than expected." : "Lesson Load Error",
+        explanation: isTimeout 
+          ? "Gemma is taking longer than expected to generate this lesson. Please check your connection or try again."
+          : "Unable to parse lesson structure from server. Try another topic or verify server formatting.",
         vocabulary: [],
         examples: [],
         quiz: []

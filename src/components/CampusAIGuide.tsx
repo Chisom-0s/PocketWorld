@@ -68,11 +68,13 @@ export const CampusAIGuide: React.FC = () => {
           },
           (err) => {
             console.error('Campus AI error:', err);
-            // Fallback to offline
+            const isTimeout = err?.message?.includes('taking longer than expected');
             const fallback = findOfflineAnswer(query);
-            const fallbackMsg = fallback
-              ? fallback.answer
-              : "I'm having trouble connecting to the AI. Please try asking about specific campus locations like the Library, Medical Centre, Faculty of Science, etc.";
+            const fallbackMsg = isTimeout
+              ? "⏱️ Gemma is taking longer than expected. Here's what I know offline:\n\n" + (fallback?.answer || "Try asking about specific campus locations like the Library, Medical Centre, or Faculty of Science.")
+              : fallback
+                ? fallback.answer
+                : "I'm having trouble connecting to the AI. Please try asking about specific campus locations like the Library, Medical Centre, Faculty of Science, etc.";
             setMessages(prev => [...prev, { role: 'assistant', content: fallbackMsg }]);
             setStreamingText('');
             setStreaming(false);

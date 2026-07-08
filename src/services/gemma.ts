@@ -1,4 +1,8 @@
+// ============================================================================
 // Service to interact with local llama.cpp server running Gemma 4
+// OPTIMIZED: 30s timeouts, AbortController, retries, token limits,
+//            reduced prompts, console logging, streaming timeout
+// ============================================================================
 
 export interface ConnectionStatus {
   isOnline: boolean;
@@ -35,6 +39,16 @@ export interface CultureResponse {
   taboos: string;
 }
 
+// ---------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------
+const REQUEST_TIMEOUT_MS = 30_000; // 30 second hard timeout
+const STREAM_TIMEOUT_MS = 30_000;  // 30 second streaming timeout
+const MAX_RETRIES = 1;             // 1 retry (2 total attempts)
+const RETRY_DELAY_MS = 300;        // 300ms between retries
+const DEFAULT_TEMPERATURE = 0.7;
+const DEFAULT_MAX_TOKENS = 256;
+
 let serverUrl = 'http://127.0.0.1:8080';
 
 export function setGemmaServerUrl(url: string) {
@@ -45,11 +59,35 @@ export function getGemmaServerUrl(): string {
   return serverUrl;
 }
 
+// ---------------------------------------------------------------------------
+// Console Logging Helpers
+// ---------------------------------------------------------------------------
+function logRequest(tag: string, detail?: string) {
+  console.log(`[Gemma:${tag}] ▶ Request started${detail ? ': ' + detail : ''} @ ${new Date().toLocaleTimeString()}`);
+}
+
+function logResponse(tag: string, startTime: number) {
+  const elapsed = Date.now() - startTime;
+  console.log(`[Gemma:${tag}] ✓ Response received in ${elapsed}ms`);
+}
+
+function logError(tag: string, error: any, startTime?: number) {
+  const elapsed = startTime ? ` after ${Date.now() - startTime}ms` : '';
+  console.error(`[Gemma:${tag}] ✗ Error${elapsed}:`, error?.message || error);
+}
+
+function logAbort(tag: string, startTime: number) {
+  const elapsed = Date.now() - startTime;
+  console.warn(`[Gemma:${tag}] ⊘ Request aborted after ${elapsed}ms`);
+}
+
+// ---------------------------------------------------------------------------
 // Health check to verify if llama.cpp server is reachable
+// ---------------------------------------------------------------------------
 export async function checkGemmaHealth(): Promise<{ isOnline: boolean; modelName: string }> {
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 2000); // 2 second quick check
+    const timeoutId = setTimeout(() => controller.abort(), 2000);
 
     const response = await fetch(`${serverUrl}/health`, {
       method: 'GET',
@@ -60,7 +98,6 @@ export async function checkGemmaHealth(): Promise<{ isOnline: boolean; modelName
     
     if (response.ok) {
       const data = await response.json();
-      // llama.cpp health endpoint might return status: "ok" or slots info
       return { 
         isOnline: true, 
         modelName: data.model || 'Gemma 4 (Local)' 
@@ -82,31 +119,53 @@ export async function checkGemmaHealth(): Promise<{ isOnline: boolean; modelName
         return { isOnline: true, modelName: model };
       }
     } catch (err) {
-      // Ignored, server is offline
+      // Server is offline
     }
   }
   return { isOnline: false, modelName: '' };
 }
 
-// Generic completion request with JSON constraint
-async function getJsonCompletion<T>(systemPrompt: string, userPrompt: string, retries = 2): Promise<T> {
+// ---------------------------------------------------------------------------
+// Generic JSON completion with timeout, abort, retry, and token limits
+// ---------------------------------------------------------------------------
+async function getJsonCompletion<T>(
+  tag: string,
+  systemPrompt: string,
+  userPrompt: string,
+  maxTokens: number = DEFAULT_MAX_TOKENS,
+  temperature: number = 0.1
+): Promise<T> {
   let attempt = 0;
-  while (attempt <= retries) {
+
+  while (attempt <= MAX_RETRIES) {
+    const controller = new AbortController();
+    const startTime = Date.now();
+
+    // Hard 30s timeout — abort request if it exceeds
+    const timeoutId = setTimeout(() => {
+      logAbort(tag, startTime);
+      controller.abort();
+    }, REQUEST_TIMEOUT_MS);
+
     try {
+      logRequest(tag, `attempt ${attempt + 1}/${MAX_RETRIES + 1}`);
+
       const response = await fetch(`${serverUrl}/v1/chat/completions`, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
         body: JSON.stringify({
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userPrompt }
           ],
-          temperature: 0.1, // Low temp for rigid structure matching
-          response_format: { type: 'json_object' } // enforce JSON from llama.cpp
+          temperature,
+          max_tokens: maxTokens,
+          response_format: { type: 'json_object' }
         })
       });
+
+      clearTimeout(timeoutId);
 
       if (!response.ok) {
         throw new Error(`HTTP error! status: ${response.status}`);
@@ -114,126 +173,93 @@ async function getJsonCompletion<T>(systemPrompt: string, userPrompt: string, re
 
       const result = await response.json();
       const text = result.choices?.[0]?.message?.content || '';
-      
-      // Parse the JSON content
+
+      logResponse(tag, startTime);
+
       const parsedData = JSON.parse(text) as T;
       return parsedData;
-    } catch (error) {
+    } catch (error: any) {
+      clearTimeout(timeoutId);
+
+      if (error.name === 'AbortError') {
+        logAbort(tag, startTime);
+        throw new Error('Gemma is taking longer than expected. Request timed out after 30 seconds.');
+      }
+
+      logError(tag, error, startTime);
       attempt++;
-      console.warn(`Gemma JSON request attempt ${attempt} failed.`, error);
-      if (attempt > retries) {
+
+      if (attempt > MAX_RETRIES) {
         throw error;
       }
-      // Wait briefly before retry
-      await new Promise(resolve => setTimeout(resolve, 500));
+
+      // Brief delay before retry
+      await new Promise(resolve => setTimeout(resolve, RETRY_DELAY_MS));
     }
   }
-  throw new Error("Failed to get JSON completion from Gemma server");
+  throw new Error(`Failed to get response from Gemma server after ${MAX_RETRIES + 1} attempts`);
 }
 
-// --- TRANSLATOR API ---
+// ---------------------------------------------------------------------------
+// TRANSLATOR API — compact prompt, 256 max tokens
+// ---------------------------------------------------------------------------
 export async function translateText(
   text: string,
   sourceLang: string,
   targetLang: string
 ): Promise<TranslationResponse> {
-  const systemPrompt = `You are an expert multilingual translator.
-Translate from: ${sourceLang}
-To: ${targetLang}
-You MUST return ONLY a valid JSON object. Do not include any other markdown formatting outside of the JSON block.
-JSON structure:
-{
-  "translation": "The direct translation",
-  "pronunciation": "Phonetic guide for English speakers",
-  "literal_meaning": "A brief breakdown or literal translation"
-}`;
-
-  const userPrompt = `Translate the following text: "${text}"`;
+  const systemPrompt = `Translate from ${sourceLang} to ${targetLang}. Return ONLY valid JSON: {"translation":"...","pronunciation":"phonetic guide","literal_meaning":"brief breakdown"}`;
+  const userPrompt = `Translate: "${text}"`;
   
-  return getJsonCompletion<TranslationResponse>(systemPrompt, userPrompt);
+  return getJsonCompletion<TranslationResponse>('Translate', systemPrompt, userPrompt, 256, 0.1);
 }
 
-// --- LANGUAGE TEACHER API ---
+// ---------------------------------------------------------------------------
+// LANGUAGE TEACHER API — REDUCED: 1 lesson, 1 explanation, 1 example ONLY
+// No quizzes, stories, exercises, or vocabulary in one request
+// ---------------------------------------------------------------------------
 export async function teachLanguage(
   language: string,
   level: string,
   topic: string
 ): Promise<LessonResponse> {
-  const systemPrompt = `You are a world-class language teacher.
-Teach target language: ${language}
-Level: ${level}
-You MUST return ONLY a valid JSON object. Do not include any other text or markdown formatting.
-JSON structure:
-{
-  "title": "A short engaging lesson title",
-  "explanation": "A concise grammar/vocab concept explanation (max 100 words)",
-  "vocabulary": [
-    { "word": "Target word/phrase", "translation": "English translation", "pronunciation": "Phonetic guide" }
-  ],
-  "examples": [
-    { "phrase": "Useful full sentence in target language", "translation": "English translation", "pronunciation": "Phonetic guide" }
-  ],
-  "quiz": [
-    {
-      "question": "A multiple choice quiz question testing this lesson",
-      "options": ["Option A", "Option B", "Option C", "Option D"],
-      "answerIndex": 0,
-      "explanation": "Why Option A is correct"
-    }
-  ]
-}
-Generate exactly 4 vocabulary words, 3 sentence examples, and 3 quiz questions.`;
+  const systemPrompt = `You are a language teacher. Teach ${language} at ${level} level. Return ONLY valid JSON:
+{"title":"short title","explanation":"concept explanation (max 60 words)","vocabulary":[{"word":"...","translation":"...","pronunciation":"..."}],"examples":[{"phrase":"...","translation":"...","pronunciation":"..."}],"quiz":[{"question":"...","options":["A","B","C","D"],"answerIndex":0,"explanation":"..."}]}
+Generate exactly 2 vocabulary words, 1 example sentence, and 1 quiz question. Keep everything brief.`;
 
-  const userPrompt = `Create a lesson about: ${topic}`;
+  const userPrompt = `Lesson about: ${topic}`;
   
-  return getJsonCompletion<LessonResponse>(systemPrompt, userPrompt);
+  return getJsonCompletion<LessonResponse>('Lesson', systemPrompt, userPrompt, 256, 0.3);
 }
 
-// --- EMERGENCY MODE API ---
+// ---------------------------------------------------------------------------
+// EMERGENCY MODE API — compact prompt, 256 max tokens
+// ---------------------------------------------------------------------------
 export async function generateEmergencyPhrase(
   situation: string,
   targetLang: string
 ): Promise<EmergencyResponse> {
-  const systemPrompt = `You are an emergency crisis translator.
-Translate the requested emergency query to: ${targetLang}.
-You MUST return ONLY a valid JSON object. Do not include any other text.
-JSON structure:
-{
-  "phrase": "The original situation/phrase in English",
-  "translation": "The translated warning or plea for help",
-  "pronunciation": "Clear phonetic guide for English speakers",
-  "instructions": [
-    "Important local safety action steps for this situation (max 3 items)"
-  ]
-}`;
+  const systemPrompt = `Emergency translator to ${targetLang}. Return ONLY valid JSON: {"phrase":"English phrase","translation":"translated","pronunciation":"phonetic","instructions":["step 1","step 2"]}. Max 2 instructions.`;
+  const userPrompt = `Emergency: "${situation}"`;
 
-  const userPrompt = `Situation: "${situation}"`;
-
-  return getJsonCompletion<EmergencyResponse>(systemPrompt, userPrompt);
+  return getJsonCompletion<EmergencyResponse>('Emergency', systemPrompt, userPrompt, 256, 0.1);
 }
 
-// --- CULTURAL GUIDE API ---
+// ---------------------------------------------------------------------------
+// CULTURAL GUIDE API — max 300 words total, 256 max tokens
+// ---------------------------------------------------------------------------
 export async function generateCultureGuide(
   country: string
 ): Promise<CultureResponse> {
-  const systemPrompt = `You are an expert cultural travel guide.
-Provide cultural advice for: ${country}.
-You MUST return ONLY a valid JSON object. Do not include any other text.
-JSON structure:
-{
-  "greetings": "How to greet people politely",
-  "customs": "Crucial daily customs (dining, social)",
-  "tipping": "Specific rules for tipping",
-  "gestures": "Gestures to use or dangerous ones to avoid",
-  "taboos": "Major social taboos to prevent offending locals"
-}`;
+  const systemPrompt = `Cultural guide for ${country}. Keep TOTAL response under 300 words. Return ONLY valid JSON: {"greetings":"1-2 sentences","customs":"1-2 sentences","tipping":"1-2 sentences","gestures":"1-2 sentences","taboos":"1-2 sentences"}`;
+  const userPrompt = `Guide for: ${country}`;
 
-  const userPrompt = `Provide a guide for: ${country}`;
-
-  return getJsonCompletion<CultureResponse>(systemPrompt, userPrompt);
+  return getJsonCompletion<CultureResponse>('Culture', systemPrompt, userPrompt, 256, 0.3);
 }
 
-// --- GENERAL AI CHAT (STREAMING) ---
+// ---------------------------------------------------------------------------
+// GENERAL AI CHAT (STREAMING) — with 30s timeout, AbortController, max_tokens
+// ---------------------------------------------------------------------------
 export async function streamChat(
   messages: { role: string; content: string }[],
   onChunk: (text: string) => void,
@@ -241,29 +267,41 @@ export async function streamChat(
   onError: (err: any) => void
 ): Promise<AbortController> {
   const controller = new AbortController();
+  const startTime = Date.now();
+  const tag = 'Chat';
+
+  // 30s hard timeout for the entire streaming session
+  const timeoutId = setTimeout(() => {
+    logAbort(tag, startTime);
+    controller.abort();
+    onError(new Error('Gemma is taking longer than expected. Stream timed out after 30 seconds.'));
+  }, STREAM_TIMEOUT_MS);
 
   try {
+    logRequest(tag, `${messages.length} messages`);
+
     const response = await fetch(`${serverUrl}/v1/chat/completions`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
+      headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify({
         messages: [
-          { role: 'system', content: 'You are PocketWorld, an expert offline travel assistant. Keep answers concise, actionable, and focus on travel, language, culture, and survival.' },
+          { role: 'system', content: 'You are PocketWorld, an expert offline travel and campus assistant. Keep answers concise and under 150 words.' },
           ...messages
         ],
-        temperature: 0.7,
+        temperature: DEFAULT_TEMPERATURE,
+        max_tokens: DEFAULT_MAX_TOKENS,
         stream: true
       })
     });
 
     if (!response.ok) {
+      clearTimeout(timeoutId);
       throw new Error(`HTTP error! status: ${response.status}`);
     }
 
     if (!response.body) {
+      clearTimeout(timeoutId);
       throw new Error('No response body for streaming');
     }
 
@@ -286,6 +324,8 @@ export async function streamChat(
         if (!cleanedLine) continue;
 
         if (cleanedLine === 'data: [DONE]') {
+          clearTimeout(timeoutId);
+          logResponse(tag, startTime);
           onDone();
           return controller;
         }
@@ -294,6 +334,8 @@ export async function streamChat(
           try {
             const dataStr = cleanedLine.slice(6);
             if (dataStr.trim() === '[DONE]') {
+              clearTimeout(timeoutId);
+              logResponse(tag, startTime);
               onDone();
               return controller;
             }
@@ -308,10 +350,19 @@ export async function streamChat(
         }
       }
     }
+
+    // Stream finished normally (no [DONE] received)
+    clearTimeout(timeoutId);
+    logResponse(tag, startTime);
+    onDone();
   } catch (error: any) {
+    clearTimeout(timeoutId);
+
     if (error.name === 'AbortError') {
-      onDone(); // Stream was cancelled cleanly
+      logAbort(tag, startTime);
+      // onError already called by the timeout handler
     } else {
+      logError(tag, error, startTime);
       onError(error);
     }
   }

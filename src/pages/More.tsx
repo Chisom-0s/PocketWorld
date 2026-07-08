@@ -127,11 +127,12 @@ export const More: React.FC = () => {
           taboos: "N/A"
         });
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      const isTimeout = e?.message?.includes('taking longer than expected');
       setCultureData({
-        greetings: "Failed to generate cultural data from server.",
-        customs: "Verify local llama-server configuration.",
+        greetings: isTimeout ? "Gemma is taking longer than expected." : "Failed to generate cultural data from server.",
+        customs: isTimeout ? "Gemma is taking longer than expected." : "Verify local llama-server configuration.",
         tipping: "N/A",
         gestures: "N/A",
         taboos: "N/A"
@@ -211,11 +212,12 @@ export const More: React.FC = () => {
             });
           },
           (err) => {
-            console.error(err);
+            console.log("Chat stream error callback triggered:", err);
             setChatStreaming(false);
+            const isTimeout = err?.message?.includes('taking longer than expected');
             setMessages(prev => [...prev, {
               role: 'assistant',
-              content: "[Stream Error] Failed to generate response from Gemma. Is llama-server.exe running?",
+              content: isTimeout ? "Gemma is taking longer than expected." : "[Stream Error] Failed to generate response from Gemma. Is llama-server.exe running?",
               timestamp: Date.now()
             }]);
           }

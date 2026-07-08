@@ -138,9 +138,10 @@ export const Translate: React.FC = () => {
         setPronunciation("N/A");
         setLiteralMeaning("Please start the llama-server.exe to translate custom sentences.");
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
-      setTranslatedText("Translation Error. Please verify local server is running.");
+      const isTimeout = e?.message?.includes('taking longer than expected');
+      setTranslatedText(isTimeout ? "Gemma is taking longer than expected." : "Translation Error. Please verify local server is running.");
     } finally {
       setLoading(false);
     }
@@ -189,8 +190,17 @@ export const Translate: React.FC = () => {
           setConvoPron2("N/A");
         }
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      const isTimeout = e?.message?.includes('taking longer than expected');
+      const errorMsg = isTimeout ? "Gemma is taking longer than expected." : "Error: Cannot reach local Gemma.";
+      if (isUser1) {
+        setConvoTrans1(errorMsg);
+        setConvoPron1("N/A");
+      } else {
+        setConvoTrans2(errorMsg);
+        setConvoPron2("N/A");
+      }
     } finally {
       setLoading(false);
     }
